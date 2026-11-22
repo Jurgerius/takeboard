@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+.DS_Store
+
+# Avid PTSL SDK – důvěrné, nikdy necommitovat
+/proto/*.proto
+/sdk/

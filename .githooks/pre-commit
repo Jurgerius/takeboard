@@ -1,0 +1,6 @@
+#!/bin/sh
+# Blokuje commit souborů Avid PTSL SDK (důvěrné).
+if git diff --cached --name-only | grep -E '\.proto$|^sdk/' >/dev/null; then
+  echo "Commit zablokovan: soubory PTSL SDK (.proto, sdk/) se nesmi commitovat."
+  exit 1
+fi
