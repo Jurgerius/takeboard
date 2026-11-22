@@ -1,0 +1,19 @@
+# Fixtures for the take file name parser.
+# kind: take | clip | other. Columns: file_name,kind,track,take,channel,verified,note
+# verified: "no" = assumption from the bible, "yes" = seen in a real Pro Tools session.
+# After the real-session test (docs/phase-1.md) fix rows to match reality and set verified=yes.
+file_name,kind,track,take,channel,verified,note
+Housle1_01.wav,take,Housle1,1,,no,mono take
+Housle1_12.wav,take,Housle1,12,,no,
+Housle1_01-01,clip,Housle1,1,,no,clip created by editing; not a new take
+Housle1.01_03.wav,take,Housle1.01,3,,no,playlist on track Housle1 (to verify)
+Decca_05.L.wav,take,Decca,5,L,no,non-interleaved stereo (to verify)
+Decca_05.R.wav,take,Decca,5,R,no,non-interleaved stereo (to verify)
+Decca_05.wav,take,Decca,5,,no,interleaved stereo
+Audio 1_01.wav,take,Audio 1,1,,no,space in track name
+Vn 1_A_02.wav,take,Vn 1_A,2,,no,underscore in track name
+Decca.L_04.wav,take,Decca.L,4,,no,dot in track name
+Vn1_100.wav,take,Vn1,100,,no,take numbers above 99
+Housle1.wav,other,,,,no,no take number
+Housle1_01.pkf,other,,,,no,peak file
+.DS_Store,other,,,,no,
