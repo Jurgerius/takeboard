@@ -13,6 +13,9 @@ Při nejasnosti platí bible. Když se s ní kód rozchází, řekni to a nic ne
 - Na konci fáze napiš `docs/phase-<n>-report.md`: co je hotové, co se naměřilo, co zůstává otevřené.
 - Kód, identifikátory, komentáře a texty v rozhraní jsou anglicky. Reporty a dokumentace česky.
 - Mac first (macOS arm64 i x86_64). Windows zatím ne, ale v jádře nepoužívej nic jen pro Mac, pokud to jde jinak.
+- Každá fáze jde do `main` přes pull request. Review dělá Codex podle `AGENTS.md` a
+  `docs/REVIEW_CHECKLIST.md` (Juraj ho spustí komentářem `@codex review`). Na každý nález Codexu
+  odpověz opravou nebo zdůvodněním. Merguje Juraj.
 
 ## Tvrdá pravidla
 
