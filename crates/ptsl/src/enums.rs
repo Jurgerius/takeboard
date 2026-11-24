@@ -15,12 +15,28 @@ use crate::pb;
 
 include!(concat!(env!("OUT_DIR"), "/enum_aliases.rs"));
 
-/// Number of the value called `value_name` in proto enum `enum_name`, under any alias.
+/// Spellings that real hosts send but the proto does not declare:
+/// `(enum, spelling from the host, name declared in the proto)`.
+const HOST_ALIASES: &[(&str, &str, &str)] = &[
+    // Pro Tools 2025.06 returns a bare "None" for track attributes in GetTrackList.
+    ("TrackAttributeState", "None", "TAState_None"),
+];
+
+/// Number of the value called `value_name` in proto enum `enum_name`, under any alias
+/// (including the spellings in [`HOST_ALIASES`]).
 pub fn value_of(enum_name: &str, value_name: &str) -> Option<i32> {
-    ENUM_ALIASES
-        .binary_search_by(|(e, v, _, _)| (*e, *v).cmp(&(enum_name, value_name)))
-        .ok()
-        .map(|i| ENUM_ALIASES[i].2)
+    let declared = |name: &str| {
+        ENUM_ALIASES
+            .binary_search_by(|(e, v, _, _)| (*e, *v).cmp(&(enum_name, name)))
+            .ok()
+            .map(|i| ENUM_ALIASES[i].2)
+    };
+    declared(value_name).or_else(|| {
+        HOST_ALIASES
+            .iter()
+            .find(|(e, v, _)| *e == enum_name && *v == value_name)
+            .and_then(|(_, _, target)| declared(target))
+    })
 }
 
 /// All names (aliases) of `number` in proto enum `enum_name`, in declaration order
@@ -243,6 +259,20 @@ mod tests {
             serde_json::to_string(&v).unwrap(),
             "\"TS_TransportRecording\""
         );
+    }
+
+    #[test]
+    fn host_spellings_outside_the_proto() {
+        use crate::pb::TrackAttributeState;
+        let v = EnumValue::<TrackAttributeState>::parse("None");
+        assert!(v.known().is_some());
+        assert_eq!(v, EnumValue::parse("TAState_None"));
+        for (e, _, target) in HOST_ALIASES {
+            assert!(
+                value_of(e, target).is_some(),
+                "{e}::{target} not in the proto"
+            );
+        }
     }
 
     #[test]

@@ -109,6 +109,10 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
     let mut current: Option<TakeRun> = None;
     let mut finishing: Vec<(tokio::time::Instant, TakeRun)> = Vec::new();
     let mut last_rec_start: Option<Instant> = None;
+    // Pro Tools creates the file during the short cue phase, often before the probe sees
+    // `Recording`. Files seen while not recording wait here and join a REC that starts soon.
+    let mut pre_rec: Vec<NewFile> = Vec::new();
+    const PRE_REC_WINDOW: Duration = Duration::from_millis(1000);
 
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
@@ -125,10 +129,11 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
                     let f = on_created(&clock, &path, last_rec_start, current.as_ref(), tc_rate);
                     match current.as_mut() {
                         Some(t) => t.files.push(f),
-                        None => {
-                            // File appearing outside REC: right after a stop (late file) or an edit.
+                        // Right after a stop: a late file of the take that just ended.
+                        None if !finishing.is_empty() => {
                             if let Some((_, t)) = finishing.last_mut() { t.files.push(f) }
                         }
+                        None => pre_rec.push(f),
                     }
                 }
                 Some(Ok(FileEvent::Removed { path, .. })) => {
@@ -154,7 +159,18 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
                         let now = Instant::now();
                         println!("{}  ==== REC START", clock.now());
                         last_rec_start = Some(now);
-                        current = Some(TakeRun { started: now, started_wall: SystemTime::now(), stopped: None, files: Vec::new() });
+                        let early: Vec<NewFile> = pre_rec
+                            .drain(..)
+                            .filter(|f| now.duration_since(f.seen_at) <= PRE_REC_WINDOW)
+                            .collect();
+                        for f in &early {
+                            println!(
+                                "              {} was created {:.0} ms before REC was detected (cue phase)",
+                                file_name(&f.path),
+                                now.duration_since(f.seen_at).as_secs_f64() * 1000.0
+                            );
+                        }
+                        current = Some(TakeRun { started: now, started_wall: SystemTime::now(), stopped: None, files: early });
                     } else if was_rec {
                         let now = Instant::now();
                         let started = current.as_ref().map_or(now, |t| t.started);
@@ -185,6 +201,15 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
         finalize(client.as_ref(), &dir, take, tc_rate, session_rate).await;
     }
     Ok(())
+}
+
+/// `a - b` in milliseconds, negative when `a` is earlier.
+fn signed_ms(a: Instant, b: Instant) -> f64 {
+    if a >= b {
+        (a - b).as_secs_f64() * 1000.0
+    } else {
+        -((b - a).as_secs_f64() * 1000.0)
+    }
 }
 
 async fn sleep_until(deadline: Option<tokio::time::Instant>) {
@@ -231,24 +256,13 @@ fn on_created(
     let seen_at = Instant::now();
     let name = file_name(path);
     let parsed = name::parse(&name);
-    let since_rec = last_rec_start
-        .map(|t| {
-            format!(
-                "{:+.0} ms after REC start",
-                (seen_at - t).as_secs_f64() * 1000.0
-            )
-        })
-        .unwrap_or_else(|| "no REC seen".into());
+    let since_rec = match (current, last_rec_start) {
+        (Some(_), Some(t)) => format!("{:+.0} ms after REC start", signed_ms(seen_at, t)),
+        _ => "while not recording (joins a REC that starts within 1 s)".into(),
+    };
     println!("{}  new file {name}", clock.now());
     println!("              parser:   {}", describe(&parsed));
-    println!(
-        "              timing:   seen {since_rec}{}",
-        if current.is_none() {
-            " (outside REC)"
-        } else {
-            ""
-        }
-    );
+    println!("              timing:   seen {since_rec}");
     if let Some(t) = current
         && let Some(birth) = std::fs::metadata(path).ok().and_then(|m| m.created().ok())
     {
@@ -324,7 +338,7 @@ async fn finalize(
     let mut takes_by_track: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     for f in &take.files {
         let name = file_name(&f.path);
-        let first_seen = (f.seen_at - take.started).as_secs_f64() * 1000.0;
+        let first_seen = signed_ms(f.seen_at, take.started);
         println!(
             "     {name}  ({})  first seen {first_seen:+.0} ms",
             describe(&f.parsed)
