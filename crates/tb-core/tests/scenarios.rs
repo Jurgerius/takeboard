@@ -3,8 +3,8 @@
 //! after birth, the transport is polled every 100 ms.
 
 use tb_core::{
-    Core, Display, FileHeader, MSG_NO_SESSION, MSG_NOT_CONNECTED, Ms, Rec, Shown, Status,
-    TakeRecord, Warning,
+    Core, Display, ExistingFile, FileHeader, MSG_NO_SESSION, MSG_NOT_CONNECTED, Ms, Rec, Shown,
+    Status, TakeRecord, Warning,
 };
 use watcher::timecode::TcRate;
 
@@ -24,7 +24,10 @@ impl Sim {
         let mut core = Core::new(0);
         core.session_opened(
             TcRate::integer(25),
-            &existing.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            &existing
+                .iter()
+                .map(|s| ExistingFile::done(s))
+                .collect::<Vec<_>>(),
         );
         core.tracks(
             all.iter().map(|s| s.to_string()).collect(),
@@ -467,7 +470,10 @@ fn pro_tools_restart_continues_the_numbering() {
     // The agent reconnects and reads the session again.
     s.core.session_opened(
         TcRate::integer(25),
-        &["Decca_08.wav".into(), "Decca_09.wav".into()],
+        &[
+            ExistingFile::done("Decca_08.wav"),
+            ExistingFile::done("Decca_09.wav"),
+        ],
     );
     s.core.tracks(vec!["Decca".into()], vec!["Decca".into()]);
     s.run_to(s.now + 200);
@@ -497,4 +503,68 @@ fn no_reference_track_is_a_warning() {
     let d = s.shown();
     assert_eq!(d.warnings, vec![Warning::NoReferenceTrack]);
     assert!(d.fallback);
+}
+
+#[test]
+fn transport_error_dims_at_once_without_ending_the_take() {
+    let mut s = Sim::standard();
+    s.run_to(1000);
+    s.file("Decca_09.wav", 1020);
+    s.rec_on();
+    s.run_to(1200);
+    s.core.transport_error(1210);
+    s.now = 1220;
+    assert_eq!(s.display().status, Status::Dimmed);
+    assert_eq!(s.display().shown, None);
+    // The next valid answer: still recording, same take.
+    s.now = 1300;
+    s.poll();
+    assert_eq!(shown_rec_take(&s), (true, Some(9)));
+    s.run_to(3000);
+    s.stop();
+    let r = s.finalize(90_000);
+    assert_eq!(r.take, Some(9));
+    assert!(s.core.finalize_due(s.now + 5000).is_none());
+}
+
+#[test]
+fn unknown_answers_lead_to_text_after_two_seconds() {
+    let mut s = Sim::standard();
+    s.run_to(1000);
+    s.rec = Rec::Unknown;
+    s.run_to(2900);
+    assert_eq!(s.display().status, Status::Dimmed);
+    s.run_to(3100);
+    assert_eq!(s.display().status, Status::Message(MSG_NOT_CONNECTED));
+}
+
+#[test]
+fn agent_started_during_rec_claims_the_file_being_written() {
+    let mut core = Core::new(0);
+    core.session_opened(
+        TcRate::integer(25),
+        &[
+            ExistingFile::done("Decca_08.wav"),
+            ExistingFile {
+                name: "Decca_09.wav".into(),
+                birth: Some(-60_000),
+                being_recorded: true,
+            },
+        ],
+    );
+    core.tracks(vec!["Decca".into()], vec!["Decca".into()]);
+    core.set_reference(Some("Decca".into()));
+    // First answer the agent ever gets: already recording.
+    core.transport(100, Rec::Recording, false);
+    let d = core.display(150).shown.unwrap();
+    assert_eq!((d.rec, d.take, d.provisional), (true, Some(9), false));
+    core.transport(5000, Rec::NotRecording, true);
+    let req = core.finalize_due(6100).unwrap();
+    assert_eq!(req.files, vec!["Decca_09.wav"]);
+    assert_eq!(core.finalize(req.seq).unwrap().take, Some(9));
+}
+
+fn shown_rec_take(s: &Sim) -> (bool, Option<u32>) {
+    let d = s.shown();
+    (d.rec, d.take)
 }

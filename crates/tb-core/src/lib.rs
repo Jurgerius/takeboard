@@ -179,6 +179,30 @@ struct KnownFile {
     track: String,
     take: u32,
     header: Option<FileHeader>,
+    birth: Option<Ms>,
+    /// Found at session open with a header Pro Tools has not finished yet: the take being
+    /// recorded when the agent started.
+    being_recorded: bool,
+}
+
+/// A take file already in Audio Files when the session is opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExistingFile {
+    pub name: String,
+    pub birth: Option<Ms>,
+    /// Its header is not final yet (Pro Tools is recording into it).
+    pub being_recorded: bool,
+}
+
+impl ExistingFile {
+    /// A finished file.
+    pub fn done(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            birth: None,
+            being_recorded: false,
+        }
+    }
 }
 
 /// A REC pass: from REC start until the transport stands in `Stopped` again (or the next
@@ -280,20 +304,22 @@ impl Core {
         self.reference.as_deref()
     }
 
-    /// A session was opened. `existing` are the file names already in Audio Files.
-    pub fn session_opened(&mut self, tc_rate: TcRate, existing: &[String]) {
+    /// A session was opened. `existing` are the take files already in Audio Files.
+    pub fn session_opened(&mut self, tc_rate: TcRate, existing: &[ExistingFile]) {
         self.reset_session();
         self.session = Session::Open;
         self.tc_rate = tc_rate;
         for f in existing {
-            if let ParsedName::Take(t) = name::parse(f) {
+            if let ParsedName::Take(t) = name::parse(&f.name) {
                 self.bump(&t.track, t.take);
                 self.known.insert(
-                    f.clone(),
+                    f.name.clone(),
                     KnownFile {
                         track: t.track,
                         take: t.take,
                         header: None,
+                        birth: f.birth,
+                        being_recorded: f.being_recorded,
                     },
                 );
             }
@@ -311,8 +337,12 @@ impl Core {
 
     /// A valid transport answer. `stopped` is `true` for exactly `Stopped`.
     pub fn transport(&mut self, at: Ms, rec: Rec, stopped: bool) {
-        self.last_valid = Some(at);
         self.rec = rec;
+        if rec == Rec::Unknown {
+            // Not a verified state: dim now, and let the age grow towards the text.
+            return;
+        }
+        self.last_valid = Some(at);
         let in_rec = self.run.as_ref().is_some_and(|r| r.rec_since.is_some());
         match rec {
             Rec::Recording if !in_rec => self.rec_start(at),
@@ -324,6 +354,12 @@ impl Core {
             self.last_stopped = Some(at);
             self.end_pass(at);
         }
+    }
+
+    /// A transport query failed: the state is unverified from now on (dimmed at once).
+    /// The take in progress continues and the age still counts from the last valid answer.
+    pub fn transport_error(&mut self, _at: Ms) {
+        self.rec = Rec::Unknown;
     }
 
     /// Track names in the session and which of them are record-enabled.
@@ -368,6 +404,8 @@ impl Core {
                 track: t.track,
                 take: t.take,
                 header: None,
+                birth: Some(birth),
+                being_recorded: false,
             },
         );
     }
@@ -658,6 +696,14 @@ impl Core {
             }
             self.adopt(&name);
         }
+        // The agent started during this REC: the files Pro Tools is writing were already
+        // there at session open.
+        for (name, k) in self.known.iter_mut() {
+            if k.being_recorded && k.birth.is_none_or(|b| run.holds_birth(b)) {
+                k.being_recorded = false;
+                run.files.push(name.clone());
+            }
+        }
         self.run = Some(run);
     }
 
@@ -691,6 +737,8 @@ impl Core {
                     track: t.track,
                     take: t.take,
                     header: None,
+                    birth: None,
+                    being_recorded: false,
                 },
             );
         }

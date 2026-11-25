@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ptsl::types::{RecState, TransportState};
-use tb_core::{Core, Display, FileHeader, Ms, Rec, TakeRecord};
+use tb_core::{Core, Display, ExistingFile, FileHeader, Ms, Rec, TakeRecord};
 use tokio::sync::mpsc;
 use watcher::{FileEvent, FolderWatcher, TcRate, bwf, watch};
 
@@ -176,10 +176,11 @@ pub async fn run<H: Host>(
                     };
                     core.transport(at, rec, state.is_stopped());
                 }
-                Msg::Transport(_, Err(e)) => {
-                    // No valid answer: the core dims the display by age. The next answer
-                    // starts from an unknown state (IsStopping keeps nothing).
+                Msg::Transport(at, Err(e)) => {
+                    // A failed query proves the state is unverified: dim at once. The next
+                    // answer starts from an unknown state (IsStopping keeps nothing).
                     prev_rec = RecState::Unknown;
+                    core.transport_error(at);
                     tracing::debug!("GetTransportState: {e}");
                 }
                 Msg::Session(Ok(s)) if s != session => {
@@ -188,8 +189,18 @@ pub async fn run<H: Host>(
                     match &s {
                         Some(info) => {
                             let dir = info.audio_dir();
-                            let existing: Vec<String> = watch::scan_takes(&dir)
-                                .map(|t| t.iter().map(|f| file_name(&f.path)).collect())
+                            let existing: Vec<ExistingFile> = watch::scan_takes(&dir)
+                                .map(|t| {
+                                    t.iter()
+                                        .map(|f| ExistingFile {
+                                            name: file_name(&f.path),
+                                            birth: f.created.map(ms_of),
+                                            // Header not final: Pro Tools records into it now.
+                                            being_recorded: bwf::read(&f.path)
+                                                .is_ok_and(|h| !h.header_finalized),
+                                        })
+                                        .collect()
+                                })
                                 .unwrap_or_default();
                             core.session_opened(info.tc_rate, &existing);
                             match FolderWatcher::new(&dir) {
