@@ -371,6 +371,14 @@ fn unarmed_reference_uses_other_armed_tracks_and_says_so() {
 }
 
 #[test]
+fn nothing_armed_still_shows_the_reference_take() {
+    let s = Sim::new(&["Decca_31.wav", "Vla_23.wav"], &["Decca", "Vla"], &[]);
+    let d = s.shown();
+    assert_eq!((d.take, d.next, d.fallback), (Some(31), Some(32), false));
+    assert_eq!(d.warnings, vec![Warning::ReferenceNotArmed]);
+}
+
+#[test]
 fn different_numbers_on_armed_tracks_are_listed() {
     let mut s = Sim::new(
         &["Decca_09.wav", "Vla_01.wav"],

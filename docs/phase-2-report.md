@@ -1,7 +1,7 @@
-# Fáze 2 – report (rozpracovaný)
+# Fáze 2 – report
 
-Stav: **kód hotový, čeká se na test na reálném Pro Tools** (`docs/phase-2.md`, body 1–6).
-Části označené `TODO (test)` se vyplní podle výstupu `tb-agent`.
+Stav: **hotovo.** Test na Pro Tools 2025.06 proběhl 25. 11. 2026 (testovací session 48 kHz, 25 fps,
+armnuté stopy `Decca`, `Vla`, `Vc`, `Cb`, referenční `Decca`). Dvě věci zůstávají otevřené (níže).
 
 ## Co je hotové
 
@@ -17,7 +17,7 @@ Stav: **kód hotový, čeká se na test na reálném Pro Tools** (`docs/phase-2.
 | 8. Testy bez Pro Tools | hotovo: 19 scénářů `tb-core`, 2 testy agenta s falešným Pro Tools a skutečnou složkou |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (83 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v cloudu sestaví a otestuje.
+jsou čisté (84 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v cloudu sestaví a otestuje.
 
 ### Jak to funguje
 
@@ -60,19 +60,22 @@ jsou čisté (83 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v clou
    `no_file` (bible: „po stopu se záběr zapíše s příznakem“). Bez jakéhokoli souboru zůstane
    číslo prázdné.
 
-## Naměřené hodnoty
+## Naměřené hodnoty (test na Pro Tools 2025.06)
 
-TODO (test): vyplnit z výstupu `tb-agent`.
-
-| Co | Hodnota |
+| Co | Výsledek |
 | --- | --- |
-| 20 záběrů: sedí číslo, `tc_start` a délka se soubory? | |
-| `GetMediaFileInfo` vs BWF | |
-| QuickPunch se dvěma punch-iny | |
-| Smazaný soubor a další záběr | |
-| Nearmnutá referenční stopa | |
-| Zavření a otevření session: zešednutí, text, návrat | |
-| Restart Pro Tools: znovupřipojení | |
+| 16 záběrů za sebou (32–47), pauzy od 350 ms, falešný start 0,3 s | **sedí všechno**: číslo, soubory na všech 4 stopách, TC start a délka. Falešný start je záběr (47). Číslo bylo potvrzené hned (soubor vzniká před `Recording`), jen jednou 50–350 ms „provisional“ |
+| `GetMediaFileInfo` vs BWF | shoda timestampu i délky u všech souborů (přes 70 souborů) |
+| Čísla na ostatních stopách | jiná (`Vla` 24, `Vc` a `Cb` 23 u záběru 32), správně v `mismatch`, číslo jen z `Decca` |
+| QuickPunch, 4 punch-iny v jednom průchodu | **jeden záběr 48**, `punches` 4, REC 9,09 s, soubor 16,4 s (celý průchod), bez falešného „No file“ |
+| Smazaný soubor (`Decca_49`, Clear → Delete) a další záběr | displej zůstal 49 / Next 50, další záběr 50 |
+| Odarmovaná `Decca` | varování „Reference track not armed“, číslo 43 z `Vla` (náhradní), záznam s příznakem; po armování zpět 50 / 51 |
+| Otevření session (Pro Tools ~3 s neodpovídá) | zešedlý displej, po 2 s „Pro Tools not connected“, pak zpět 50 / 51 |
+| Zavřená session | **chyba:** místo „No session“ dál ukazoval „Take 50“ (viz Otevřené) |
+| Restart Pro Tools | netestováno (scénář je jen v testech `tb-core`) |
+
+Opraveno během testu: když nebyla armnutá žádná stopa, displej ukazoval „Take --“. Teď ukáže
+poslední číslo referenční stopy s varováním (test `nothing_armed_still_shows_the_reference_take`).
 
 ## Nové závislosti a proč
 
@@ -80,7 +83,15 @@ TODO (test): vyplnit z výstupu `tb-agent`.
 
 ## Otevřené
 
-- Test na reálném Pro Tools (`docs/phase-2.md`, body 1–6).
+- **Zavřená session se nepozná.** Při zavřené session displej dál ukazoval poslední číslo místo
+  „No session“. Nejspíš `GetSessionPath` bez session vrací chybu, ne prázdnou cestu, a agent chyby
+  tohoto dotazu ignoruje. Ověřit (`tb-probe raw GetSessionPath` se zavřenou session) a opravit
+  na začátku fáze 3. Na stav REC to vliv nemá: transport se dál čte správně.
+- **Náhradní číslo, když referenční stopa není armnutá.** Podle bible se bere nejvyšší číslo
+  ostatních armnutých stop. V testovací session mají stopy různá čísla, takže displej skočil
+  z 50 na 43. Ve skutečné session se stopy obvykle zakládají najednou a čísla sedí. Rozhodnout,
+  jestli mezi záběry neukazovat dál číslo referenční stopy.
+- Restart Pro Tools a znovupřipojení `tb-agent` na reálném Pro Tools.
 - Přechod na UNKNOWN s `tb-probe watch --interval-ms 1000` (žádost z review fáze 1).
 - Log se drží jen v paměti, SQLite přijde ve fázi 3.
 - Nejstarší verze Pro Tools (2023.03) zatím neověřená.

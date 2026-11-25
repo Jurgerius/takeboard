@@ -579,7 +579,13 @@ impl Core {
             .into_iter()
             .filter_map(|t| self.latest_on(t))
             .max();
-        (n, true)
+        match (n, reference) {
+            (Some(n), _) => (Some(n), true),
+            // No armed track has a take yet: the reference track's own last take is still
+            // the best answer (the warning says it is not armed).
+            (None, Some(r)) => (self.latest_on(r), false),
+            (None, None) => (None, true),
+        }
     }
 
     /// Take number of a pass from its files: the reference track, or (fallback) the highest
