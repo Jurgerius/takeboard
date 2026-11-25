@@ -5,7 +5,7 @@
 - Zadání: [bible projektu](https://claude.ai/artifact/Vwd4U8wS8J1nPLSvJU1Y2r)
 - Pravidla pro Claude Code: `CLAUDE.md`
 - Pravidla pro Codex (review PR): `AGENTS.md`, `docs/REVIEW_CHECKLIST.md`
-- Aktuální fáze: `docs/phase-1.md`
+- Aktuální fáze: `docs/phase-2.md`
 
 ## Než začneš
 
