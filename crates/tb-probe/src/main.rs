@@ -14,7 +14,7 @@ use ptsl::{Client, ClientConfig, Command, EventKind, RpcMode, Version};
 use tokio_stream::StreamExt as _;
 
 use crate::stats::LatencyStats;
-use crate::util::{Clock, STALE_AFTER, rec_label, transport_state_watched};
+use crate::util::{Clock, STALE_AFTER, rec_label, sleep_until, transport_state_watched};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -253,6 +253,24 @@ async fn cmd_tracks(client: &Client) -> Result<()> {
     Ok(())
 }
 
+/// Reports a stale transport state once and marks it unknown.
+fn mark_stale(
+    clock: &Clock,
+    why: &str,
+    last: &mut Option<String>,
+    last_rec: &mut Option<RecState>,
+) {
+    if *last_rec != Some(RecState::Unknown) {
+        println!(
+            "{}  STALE / UNKNOWN: no valid answer for {} ms, {why}",
+            clock.now(),
+            STALE_AFTER.as_millis()
+        );
+        *last = Some("<stale>".into());
+        *last_rec = Some(RecState::Unknown);
+    }
+}
+
 async fn cmd_watch(config: &ClientConfig, interval: Duration) -> Result<()> {
     let mut client = connect(config).await?;
     let clock = Clock::start();
@@ -272,21 +290,19 @@ async fn cmd_watch(config: &ClientConfig, interval: Duration) -> Result<()> {
     tokio::pin!(ctrl_c);
 
     loop {
+        // The state goes stale between polls too (an interval above 300 ms).
+        let stale_at = last_valid.map(|t| tokio::time::Instant::from_std(t + STALE_AFTER));
         tokio::select! {
             _ = &mut ctrl_c => break,
             _ = ticker.tick() => {}
+            _ = sleep_until(stale_at), if stale_at.is_some() && last_rec != Some(RecState::Unknown) => {
+                mark_stale(&clock, "waiting for the next poll", &mut last, &mut last_rec);
+                continue;
+            }
         }
         let t = Instant::now();
         let result = transport_state_watched(&client, last_valid, || {
-            if last_rec != Some(RecState::Unknown) {
-                println!(
-                    "{}  STALE / UNKNOWN: no valid answer for {} ms, call still running",
-                    clock.now(),
-                    STALE_AFTER.as_millis()
-                );
-                last = Some("<stale>".into());
-                last_rec = Some(RecState::Unknown);
-            }
+            mark_stale(&clock, "call still running", &mut last, &mut last_rec);
         })
         .await;
         match result {

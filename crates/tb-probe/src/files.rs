@@ -65,15 +65,31 @@ fn spawn_transport_poller(
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_valid: Option<Instant> = None;
+        let mut stale_sent = false;
         loop {
-            ticker.tick().await;
+            // The state goes stale between polls too (an interval above 300 ms).
+            let stale_at = last_valid.map(|t| tokio::time::Instant::from_std(t + STALE_AFTER));
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = sleep_until(stale_at), if stale_at.is_some() && !stale_sent => {
+                    stale_sent = true;
+                    if tx.send(TransportMsg::Stale).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
             let result = transport_state_watched(&client, last_valid, || {
-                let _ = tx.send(TransportMsg::Stale);
+                if !stale_sent {
+                    stale_sent = true;
+                    let _ = tx.send(TransportMsg::Stale);
+                }
             })
             .await;
             let msg = match result {
                 Ok(s) => {
                     last_valid = Some(Instant::now());
+                    stale_sent = false;
                     TransportMsg::State(s)
                 }
                 Err(e) => TransportMsg::Error(e.to_string()),
@@ -197,7 +213,7 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
                     TransportMsg::Stale => {
                         if rec != Some(RecState::Unknown) {
                             println!(
-                                "{}  STALE / UNKNOWN: no valid answer for {} ms, call still running",
+                                "{}  STALE / UNKNOWN: no valid answer for {} ms",
                                 clock.now(),
                                 STALE_AFTER.as_millis()
                             );
