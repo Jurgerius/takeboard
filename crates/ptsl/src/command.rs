@@ -47,6 +47,7 @@ impl Command {
     pub const GET_SESSION_TIME_CODE_RATE: Self = Self(CommandId::GetSessionTimeCodeRate);
     pub const GET_SESSION_START_TIME: Self = Self(CommandId::GetSessionStartTime);
     pub const GET_TRACK_LIST: Self = Self(CommandId::GetTrackList);
+    pub const GET_RECORD_MODE: Self = Self(CommandId::GetRecordMode);
     pub const GET_FILE_LOCATION: Self = Self(CommandId::GetFileLocation);
     pub const GET_MEDIA_FILE_INFO: Self = Self(CommandId::CIdGetMediaFileInfo);
     pub const SUBSCRIBE_TO_EVENTS: Self = Self(CommandId::CIdSubscribeToEvents);

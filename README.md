@@ -28,3 +28,12 @@ cargo run -p tb-probe -- raw GetRecordMode   # libovolný povolený (čtecí) p�
 ```
 
 `tb-probe` posílá jen čtecí příkazy z allowlistu, do Pro Tools nic nezapisuje.
+
+## tb-agent (fáze 2)
+
+```
+cargo run -p agent --bin tb-agent -- --ref Decca   # číslo záběru, REC a log záběrů
+```
+
+Vypisuje, co by ukázal displej (číslo, REC, zešednutí, varování), a po každém záběru jeho
+záznam (číslo, TC start a konec, délka, soubory). Ctrl+C vypíše log celého běhu.

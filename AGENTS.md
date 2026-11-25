@@ -25,8 +25,8 @@ Komentáře piš česky, kód a identifikátory v nich nech anglicky.
 
 - Crate `ptsl` a všechno, co na něm závisí (`tb-probe`, později `agent`), v cloudu **nesestavíš**.
   `build.rs` skončí chybou, že proto chybí. To není chyba v PR.
-- Spustit můžeš jen crates bez `ptsl`, teď `cargo test -p watcher` a
-  `cargo clippy -p watcher --all-targets -- -D warnings`.
+- Spustit můžeš jen crates bez `ptsl`, teď `cargo test -p watcher -p tb-core` a
+  `cargo clippy -p watcher -p tb-core --all-targets -- -D warnings`.
 - Kód v `ptsl` recenzuj čtením. Typy z `pb` jsou generované z proto, jejich pole a enumy neznáš:
   když něco nejde ověřit bez proto, napiš to do nálezu jako otázku, nehádej.
 - Nikdy nežádej o `PTSL.proto` ani soubory ze `sdk/`, nehledej je na internetu, nerekonstruuj jejich

@@ -90,6 +90,7 @@ proto_enum!(
     TrackFormat,
     TrackType,
     TransportState,
+    RecordMode,
     TimelineLocationType,
     BasicTimeType,
 );

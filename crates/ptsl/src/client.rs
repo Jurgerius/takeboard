@@ -256,6 +256,10 @@ impl Client {
         self.send_typed(Command::GET_TRANSPORT_STATE, "").await
     }
 
+    pub async fn record_mode(&self) -> Result<types::RecordMode> {
+        self.send_typed(Command::GET_RECORD_MODE, "").await
+    }
+
     pub async fn session_name(&self) -> Result<types::SessionName> {
         self.send_typed(Command::GET_SESSION_NAME, "").await
     }
