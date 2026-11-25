@@ -227,6 +227,13 @@ struct Run {
 }
 
 impl Run {
+    /// Born while this pass was recording (before its last punch-out): certainly its file.
+    fn recorded_birth(&self, birth: Ms) -> bool {
+        let end = self.last_rec_end.or(self.pass_end);
+        self.pass_start.is_none_or(|s| birth > s - BIRTH_SLACK_MS)
+            && end.is_some_and(|e| birth <= e)
+    }
+
     fn holds_birth(&self, birth: Ms) -> bool {
         self.pass_start.is_none_or(|s| birth > s - BIRTH_SLACK_MS)
             && self.pass_end.is_none_or(|e| birth <= e)
@@ -387,7 +394,11 @@ impl Core {
             .run
             .as_ref()
             .is_none_or(|r| r.rec_since.is_none() && !quick_punch);
-        if let Some(run) = self.run.as_mut().filter(|r| r.accepts(birth, quick_punch)) {
+        if let Some(run) = self.finishing.iter_mut().find(|r| r.recorded_birth(birth)) {
+            // Born before an ended take stopped recording: that take's file, even when the
+            // next take's start tolerance overlaps it.
+            run.files.push(name.to_string());
+        } else if let Some(run) = self.run.as_mut().filter(|r| r.accepts(birth, quick_punch)) {
             run.files.push(name.to_string());
         } else if let Some(run) = self.finishing.iter_mut().find(|r| r.holds_birth(birth)) {
             // Reported late (FSEvents delay): belongs to a pass that already ended.
@@ -721,9 +732,15 @@ impl Core {
             run.pass_end = Some(at);
             self.finishing.push(run);
         }
+        // A file born just before this `Stopped` answer can still be the cue of the next REC
+        // (the answer lags the real state by a few ms); older ones are not, they count now.
         let pending = std::mem::take(&mut self.pending);
-        for (name, _) in pending {
-            self.adopt(&name);
+        for (name, birth) in pending {
+            if birth > at - BIRTH_SLACK_MS {
+                self.pending.push((name, birth));
+            } else {
+                self.adopt(&name);
+            }
         }
     }
 

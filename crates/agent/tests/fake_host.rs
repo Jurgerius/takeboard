@@ -221,3 +221,32 @@ async fn slow_pro_tools_dims_the_display_and_rec_never_shows_stale() {
     h.wait_display(5.0, |d| d.status == Status::Ok).await;
     h.finish().await;
 }
+
+#[tokio::test]
+async fn is_stopping_after_a_stale_stretch_does_not_bring_rec_back() {
+    let mut h = Harness::start("stopping", &["Decca_08.wav"]).await;
+    h.host.set("TState_TransportRecording");
+    h.wait_display(5.0, |d| shown_take(d).is_some_and(|(rec, _)| rec))
+        .await;
+
+    // Pro Tools goes silent; during the outage the recording may have ended.
+    h.host.delay(Duration::from_millis(700));
+    h.host.set("TState_TransportIsStopping");
+    h.wait_display(2.0, |d| d.status == Status::Dimmed).await;
+    h.host.delay(Duration::ZERO);
+
+    // While IsStopping keeps coming, REC must not light up again.
+    let end = tokio::time::Instant::now() + Duration::from_millis(800);
+    while let Ok(Some(ev)) = tokio::time::timeout_at(end, h.rx.recv()).await {
+        if let AgentEvent::Display(d) = ev {
+            assert!(
+                !shown_take(&d).is_some_and(|(rec, _)| rec),
+                "REC shown from an unverified state: {d:?}"
+            );
+        }
+    }
+    h.host.set("TState_TransportStopped");
+    h.wait_display(3.0, |d| shown_take(d).is_some_and(|(rec, _)| !rec))
+        .await;
+    h.finish().await;
+}

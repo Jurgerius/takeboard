@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ptsl::types::{RecState, TransportState};
-use tb_core::{Core, Display, ExistingFile, FileHeader, Ms, Rec, TakeRecord};
+use tb_core::{Core, Display, ExistingFile, FileHeader, Ms, Rec, STALE_AFTER_MS, TakeRecord};
 use tokio::sync::mpsc;
 use watcher::{FileEvent, FolderWatcher, TcRate, bwf, watch};
 
@@ -153,6 +153,7 @@ pub async fn run<H: Host>(
     spawn_slow(host.clone(), tx);
 
     let mut prev_rec = RecState::Unknown;
+    let mut last_ok: Option<Ms> = None;
     let mut session: Option<SessionInfo> = None;
     let mut audio_dir: Option<PathBuf> = None;
     let mut fw: Option<FolderWatcher> = None;
@@ -167,6 +168,12 @@ pub async fn run<H: Host>(
 
             Some(msg) = rx.recv() => match msg {
                 Msg::Transport(at, Ok(state)) => {
+                    // After a stale stretch the previous state is not verified any more, so
+                    // IsStopping must not bring REC back.
+                    if last_ok.is_none_or(|t| at - t > STALE_AFTER_MS) {
+                        prev_rec = RecState::Unknown;
+                    }
+                    last_ok = Some(at);
                     let rec = state.rec_state_after(prev_rec);
                     prev_rec = rec;
                     let rec = match rec {

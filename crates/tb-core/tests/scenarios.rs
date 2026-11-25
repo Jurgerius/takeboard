@@ -568,3 +568,44 @@ fn shown_rec_take(s: &Sim) -> (bool, Option<u32>) {
     let d = s.shown();
     (d.rec, d.take)
 }
+
+#[test]
+fn cue_file_born_just_before_the_last_stopped_answer_joins_the_next_take() {
+    let mut s = Sim::standard();
+    s.run_to(1000);
+    s.file("Decca_09.wav", 1090);
+    // The last `Stopped` answer lags the real state: Pro Tools was already cueing.
+    s.now = 1100;
+    s.poll();
+    s.now = 1200;
+    s.rec_on();
+    let d = s.shown();
+    assert_eq!((d.take, d.provisional), (Some(9), false));
+    s.run_to(3000);
+    s.stop();
+    let r = s.finalize(90_000);
+    assert_eq!(r.files, vec!["Decca_09.wav"]);
+}
+
+#[test]
+fn file_born_before_a_stop_belongs_to_that_take_despite_the_tolerance() {
+    let mut s = Sim::standard();
+    s.run_to(1000);
+    s.now = 1100;
+    s.rec_on();
+    s.now = 1200;
+    s.stop();
+    s.now = 1250;
+    s.rec_on();
+    // Late event of a file born 10 ms before the first take stopped.
+    s.file("Decca_09.wav", 1190);
+    s.file("Decca_10.wav", 1240);
+    s.run_to(3000);
+    s.stop();
+    s.run_to(s.now + 1100);
+    let a = s.core.finalize_due(s.now).unwrap();
+    assert_eq!(a.files, vec!["Decca_09.wav"]);
+    s.core.finalize(a.seq);
+    let b = s.core.finalize_due(s.now).unwrap();
+    assert_eq!(b.files, vec!["Decca_10.wav"]);
+}
