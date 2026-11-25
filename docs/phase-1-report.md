@@ -114,8 +114,8 @@ Pro Tools tedy vede číslo záběru **podle názvu stopy/playlistu**. Z toho pl
 6. **QuickPunch:** Pro Tools nahrává na pozadí celý průchod Play do jednoho souboru a punch-iny
    z něj dělají klipy. Několik punch-inů v jednom průchodu je tedy jeden záběr se stejným číslem,
    přestože PTSL hlásí několik REC. Displej i tak ukazuje pravdu (REC ano/ne, číslo souboru).
-   Log ve fázi 2 by ale měl tyto REC spojit pod jedno číslo, nebo je označit („punch 2 of take 20“).
-   Jak přesně, je otázka do bible. QuickPunch se dá poznat přes `GetRecordMode`.
+   **Rozhodnutí:** QuickPunch se podporuje a celý průchod je v logu jeden řádek (jeden záběr),
+   bez varování „No file“ u dalších punch-inů. QuickPunch se dá poznat přes `GetRecordMode`.
 
 ## Co se zjistilo ze SDK (liší se od bible nebo v ní chybí)
 
@@ -144,6 +144,17 @@ Pro Tools tedy vede číslo záběru **podle názvu stopy/playlistu**. Z toho pl
 9. **FSEvents hlásí i samotnou sledovanou složku** a nový soubor může přijít jako create, modify
    i rename. `watcher` proto za vznik souboru bere první výskyt cesty, která existuje.
 
+## Rozhodnutí po testu (zapsaná v bibli 24. 11. 2026)
+
+- REC svítí až do `Stopped`, `IsStopping` je ještě REC.
+- Přejmenování referenční stopy během natáčení TakeBoard neřeší, je to chyba zvukaře.
+- Číslo záběru nikdy neklesne kvůli smazanému souboru, drží se z logu.
+- Soubor se k záběru páruje podle času vzniku souboru.
+- Playlist (`Vn1.01`) patří ke stopě `Vn1`.
+- QuickPunch se podporuje, víc punch-inů v jednom průchodu je jeden záběr (jeden řádek v logu).
+- Když stav REC nejde ověřit (poslední platná odpověď starší než ~300 ms), displej zešedne bez čísla,
+  REC i textu. Text (`Connection lost` ap.) se ukáže až po 2 s výpadku. Upravené i pravidlo 1 v `CLAUDE.md`.
+
 ## Nové závislosti a proč
 
 | Crate | Proč |
@@ -156,13 +167,10 @@ Pro Tools tedy vede číslo záběru **podle názvu stopy/playlistu**. Z toho pl
 
 ## Otevřené
 
-- **QuickPunch a víc punch-inů v jednom průchodu:** rozhodnout v bibli, jak je zapsat do logu
-  (jeden řádek záběru s několika punch-iny, nebo řádek na každý punch-in se stejným číslem).
-  Neověřeno: jestli QuickPunch vytvoří a zase smaže soubor, když proběhne Play bez punch-inu.
+- Neověřeno: jestli QuickPunch vytvoří a zase smaže soubor, když proběhne Play bez punch-inu.
+- iPad: zkrátit limit heartbeatu (teď 3 s), řešit až ve fázi 4.
 - Ověřit na co nejstarší dostupné verzi Pro Tools (cíl 2023.03): registraci, verzi v hlavičce,
   staré názvy enumů, náhradu za `GetMediaFileInfo` (čtení BWF).
 - Cesty z `GetSessionPath` / `GetFileLocation` jsou na 2025.06 POSIX. Externí a síťové disky
   (cesty i FSEvents) zatím neověřené.
 - AIFF soubory BWF reader nečte (jen WAV/BWF/RF64). Testovací session nahrávala do WAV.
-- Návrhy úprav tabulky názvů v bibli (playlist, přejmenování, víc stop, QuickPunch) podle
-  tabulky výše. Bible se zatím neměnila, čeká na souhlas.

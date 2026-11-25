@@ -20,7 +20,9 @@ Při nejasnosti platí bible. Když se s ní kód rozchází, řekni to a nic ne
 ## Tvrdá pravidla
 
 1. **TakeBoard nesmí ukázat REC, když se nenahrává, ani naopak.** Když stav nejde ověřit
-   (výpadek PTSL, agenta nebo sítě), ukaž stav `Unknown` / `Connection lost`, nikdy poslední známý stav.
+   (výpadek PTSL, agenta nebo sítě, poslední platná odpověď starší než ~300 ms), stav je `Unknown`
+   a displej zešedne bez čísla, REC i textu. Když výpadek trvá déle než 2 s, ukáže se text
+   (`Connection lost`, `Pro Tools not connected`). Nikdy neukazuj poslední známý stav.
 2. **Vůči Pro Tools jen čteme.** Do PTSL se smí posílat jen příkazy z allowlistu v kódu:
    `RegisterConnection`, `GetPTSLVersion`, `HostReadyCheck`, `Get*` a `SubscribeToEvents` /
    `PollEvents` / `UnsubscribeFromEvents`. Nic, co mění session, transport ani stopy.

@@ -7,7 +7,8 @@ Projdi u každého PR všechny body. Každý problém nahlas se souborem a řád
 
 - [ ] TakeBoard nikdy neukáže REC, když se nenahrává, ani naopak.
 - [ ] Když stav nejde ověřit (chyba nebo timeout PTSL, výpadek agenta nebo sítě, neznámá hodnota enumu),
-      výsledek je `Unknown` / `Connection lost`, nikdy poslední známý stav.
+      výsledek je `Unknown`, nikdy poslední známý stav. Displej pak zešedne bez čísla, REC i textu;
+      po 2 s výpadku ukáže `Connection lost` / `Pro Tools not connected`.
 - [ ] Stav, jehož poslední platná odpověď je starší než limit (fáze 1: ~300 ms), se bere jako `Unknown`.
       Nečeká se na timeout volání.
 - [ ] REC trvá až do `Stopped` (`IsStopping` je ještě REC), punch-out do `Playing` REC ukončí.
