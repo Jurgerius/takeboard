@@ -13,11 +13,16 @@ Při nejasnosti platí bible. Když se s ní kód rozchází, řekni to a nic ne
 - Na konci fáze napiš `docs/phase-<n>-report.md`: co je hotové, co se naměřilo, co zůstává otevřené.
 - Kód, identifikátory, komentáře a texty v rozhraní jsou anglicky. Reporty a dokumentace česky.
 - Mac first (macOS arm64 i x86_64). Windows zatím ne, ale v jádře nepoužívej nic jen pro Mac, pokud to jde jinak.
+- Každá fáze jde do `main` přes pull request. Review dělá Codex podle `AGENTS.md` a
+  `docs/REVIEW_CHECKLIST.md` (Juraj ho spustí komentářem `@codex review`). Na každý nález Codexu
+  odpověz opravou nebo zdůvodněním. Merguje Juraj.
 
 ## Tvrdá pravidla
 
 1. **TakeBoard nesmí ukázat REC, když se nenahrává, ani naopak.** Když stav nejde ověřit
-   (výpadek PTSL, agenta nebo sítě), ukaž stav `Unknown` / `Connection lost`, nikdy poslední známý stav.
+   (výpadek PTSL, agenta nebo sítě, poslední platná odpověď starší než ~300 ms), stav je `Unknown`
+   a displej zešedne bez čísla, REC i textu. Když výpadek trvá déle než 2 s, ukáže se text
+   (`Connection lost`, `Pro Tools not connected`). Nikdy neukazuj poslední známý stav.
 2. **Vůči Pro Tools jen čteme.** Do PTSL se smí posílat jen příkazy z allowlistu v kódu:
    `RegisterConnection`, `GetPTSLVersion`, `HostReadyCheck`, `Get*` a `SubscribeToEvents` /
    `PollEvents` / `UnsubscribeFromEvents`. Nic, co mění session, transport ani stopy.

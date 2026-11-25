@@ -1,0 +1,22 @@
+# Fixtures for the take file name parser.
+# kind: take | clip | other. Columns: file_name,kind,track,take,channel,verified,note
+# verified: "no" = assumption from the bible, "yes" = seen in a real Pro Tools session
+# (Pro Tools 2025.06, phase 1 test, 2026-11-22/23).
+# The parser reports the name in front of the take number; for a playlist that is
+# "<track>.<playlist>" (mapping it back to the track is phase 2 work).
+file_name,kind,track,take,channel,verified,note
+Vn1_01.wav,take,Vn1,1,,yes,mono take
+Vn1_12.wav,take,Vn1,12,,yes,
+Vla_01.wav,take,Vla,1,,yes,track renamed: Pro Tools restarts numbering at 01
+Housle1_01-01,clip,Housle1,1,,no,clip created by editing; not a new take
+Vn1.01_14.wav,take,Vn1.01,14,,yes,new playlist on Vn1; continues the track's numbering
+Decca_08.L.wav,take,Decca,8,L,yes,non-interleaved stereo
+Decca_08.R.wav,take,Decca,8,R,yes,non-interleaved stereo
+Decca_09.wav,take,Decca,9,,yes,interleaved stereo (one 2-channel file)
+Audio 1_01.wav,take,Audio 1,1,,no,space in track name
+Vn 1_A_02.wav,take,Vn 1_A,2,,no,underscore in track name
+Decca.L_04.wav,take,Decca.L,4,,no,dot in track name
+Vn1_100.wav,take,Vn1,100,,no,take numbers above 99
+Housle1.wav,other,,,,no,no take number
+Housle1_01.pkf,other,,,,no,peak file
+.DS_Store,other,,,,no,
