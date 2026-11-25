@@ -59,6 +59,18 @@ impl TransportState {
             Some(_) => RecState::NotRecording,
         }
     }
+
+    /// REC state of this answer given the state shown before it.
+    ///
+    /// REC stays lit until the transport is `Stopped`: `IsStopping` keeps the previous state
+    /// (REC after recording, not-rec after playing, unknown when the previous state was not
+    /// known). A punch-out goes straight from recording to playing and ends REC.
+    pub fn rec_state_after(&self, previous: RecState) -> RecState {
+        match self.current_setting.known() {
+            Some(pb::TransportState::TsTransportIsStopping) => previous,
+            _ => self.rec_state(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -275,6 +287,42 @@ mod tests {
             let t: TransportState = serde_json::from_str(json).unwrap();
             assert_eq!(t.rec_state(), RecState::Unknown, "{json}");
         }
+    }
+
+    #[test]
+    fn rec_stays_lit_until_stopped() {
+        let parse = |json: &str| serde_json::from_str::<TransportState>(json).unwrap();
+        for name in ["TS_TransportIsStopping", "TState_TransportIsStopping"] {
+            let stopping = parse(&format!(r#"{{"current_setting":"{name}"}}"#));
+            assert_eq!(
+                stopping.rec_state_after(RecState::Recording),
+                RecState::Recording
+            );
+            assert_eq!(
+                stopping.rec_state_after(RecState::NotRecording),
+                RecState::NotRecording
+            );
+            assert_eq!(
+                stopping.rec_state_after(RecState::Unknown),
+                RecState::Unknown
+            );
+        }
+        let stopped = parse(r#"{"current_setting":"TState_TransportStopped"}"#);
+        assert_eq!(
+            stopped.rec_state_after(RecState::Recording),
+            RecState::NotRecording
+        );
+        // Punch-out during playback ends REC at once.
+        let playing = parse(r#"{"current_setting":"TS_TransportPlaying"}"#);
+        assert_eq!(
+            playing.rec_state_after(RecState::Recording),
+            RecState::NotRecording
+        );
+        let unknown = parse(r#"{"current_setting":"TState_Warp"}"#);
+        assert_eq!(
+            unknown.rec_state_after(RecState::Recording),
+            RecState::Unknown
+        );
     }
 
     #[test]

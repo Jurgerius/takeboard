@@ -1,7 +1,44 @@
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ptsl::types::RecState;
+use ptsl::Client;
+use ptsl::types::{RecState, TransportState};
+
+/// A transport state older than this counts as unknown (CLAUDE.md, rule 1).
+pub const STALE_AFTER: Duration = Duration::from_millis(300);
+
+/// Calls `GetTransportState` without letting a slow answer hide a stale state.
+///
+/// When no valid answer has arrived for [`STALE_AFTER`] (counted from `last_valid`),
+/// `on_stale` runs once while the call keeps going. The call is never cancelled, so the
+/// latency statistics still see the slow answer.
+pub async fn transport_state_watched(
+    client: &Client,
+    last_valid: Option<Instant>,
+    mut on_stale: impl FnMut(),
+) -> ptsl::Result<TransportState> {
+    let call = client.transport_state();
+    tokio::pin!(call);
+    let deadline = last_valid.map(|t| tokio::time::Instant::from_std(t + STALE_AFTER));
+    let mut fired = false;
+    loop {
+        tokio::select! {
+            r = &mut call => return r,
+            _ = sleep_until(deadline), if deadline.is_some() && !fired => {
+                fired = true;
+                on_stale();
+            }
+        }
+    }
+}
+
+/// Sleeps until `deadline`, or forever when there is none.
+pub async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(d).await,
+        None => std::future::pending().await,
+    }
+}
 
 /// Prints times relative to the start of the probe plus UTC wall clock.
 #[derive(Clone, Copy)]

@@ -1,15 +1,20 @@
 //! `tb-probe files`: watch Audio Files, relate new files to REC start/stop, read BWF.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
-use ptsl::types::RecState;
+use ptsl::types::{RecState, TransportState};
 use ptsl::{Client, ClientConfig};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use watcher::{BwfInfo, FileEvent, FolderWatcher, ParsedName, TcRate, bwf, name, timecode, watch};
 
-use crate::util::{Clock, local_path, rec_label, utc_hms};
+use crate::util::{
+    Clock, STALE_AFTER, local_path, rec_label, sleep_until, transport_state_watched, utc_hms,
+};
 
 #[derive(clap::Args, Debug)]
 pub struct FilesArgs {
@@ -39,6 +44,45 @@ struct TakeRun {
     started_wall: SystemTime,
     stopped: Option<Instant>,
     files: Vec<NewFile>,
+}
+
+/// What the transport poller task reports to the main loop.
+enum TransportMsg {
+    State(TransportState),
+    /// No valid answer for [`STALE_AFTER`]; the call is still running.
+    Stale,
+    Error(String),
+}
+
+/// Polls `GetTransportState` in its own task, so a slow answer never blocks file events
+/// and a stale state is reported while the call is still running.
+fn spawn_transport_poller(
+    client: Client,
+    interval: Duration,
+    tx: mpsc::UnboundedSender<TransportMsg>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_valid: Option<Instant> = None;
+        loop {
+            ticker.tick().await;
+            let result = transport_state_watched(&client, last_valid, || {
+                let _ = tx.send(TransportMsg::Stale);
+            })
+            .await;
+            let msg = match result {
+                Ok(s) => {
+                    last_valid = Some(Instant::now());
+                    TransportMsg::State(s)
+                }
+                Err(e) => TransportMsg::Error(e.to_string()),
+            };
+            if tx.send(msg).is_err() {
+                break;
+            }
+        }
+    })
 }
 
 pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
@@ -101,9 +145,14 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
 
     let mut fw = FolderWatcher::new(&dir).context("starting folder watcher")?;
     let clock = Clock::start();
-    let mut ticker = tokio::time::interval(Duration::from_millis(args.interval_ms));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let settle = Duration::from_millis(args.settle_ms);
+    let (tx, mut transport_rx) = mpsc::unbounded_channel();
+    let poller = client
+        .clone()
+        .map(|c| spawn_transport_poller(c, Duration::from_millis(args.interval_ms), tx.clone()));
+    drop(tx);
+    // Take summaries run in their own tasks so metadata queries never stall the watch loop.
+    let mut summaries: Vec<JoinHandle<()>> = Vec::new();
 
     let mut rec: Option<RecState> = None;
     let mut current: Option<TakeRun> = None;
@@ -142,11 +191,20 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
                 Some(Ok(FileEvent::Modified { .. })) => {}
             },
 
-            _ = ticker.tick(), if client.is_some() => {
-                let c = client.as_ref().expect("checked");
-                let state = match c.transport_state().await {
-                    Ok(s) => s.rec_state(),
-                    Err(e) => {
+            Some(msg) = transport_rx.recv(), if poller.is_some() => {
+                let state = match msg {
+                    TransportMsg::State(s) => s.rec_state_after(rec.unwrap_or(RecState::Unknown)),
+                    TransportMsg::Stale => {
+                        if rec != Some(RecState::Unknown) {
+                            println!(
+                                "{}  STALE / UNKNOWN: no valid answer for {} ms, call still running",
+                                clock.now(),
+                                STALE_AFTER.as_millis()
+                            );
+                        }
+                        RecState::Unknown
+                    }
+                    TransportMsg::Error(e) => {
                         if rec != Some(RecState::Unknown) {
                             println!("{}  CONNECTION LOST / UNKNOWN: {e}", clock.now());
                         }
@@ -154,33 +212,34 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
                     }
                 };
                 if rec != Some(state) {
-                    let was_rec = rec == Some(RecState::Recording);
-                    if state == RecState::Recording {
-                        let now = Instant::now();
-                        println!("{}  ==== REC START", clock.now());
-                        last_rec_start = Some(now);
-                        let early: Vec<NewFile> = pre_rec
-                            .drain(..)
-                            .filter(|f| now.duration_since(f.seen_at) <= PRE_REC_WINDOW)
-                            .collect();
-                        for f in &early {
-                            println!(
-                                "              {} was created {:.0} ms before REC was detected (cue phase)",
-                                file_name(&f.path),
-                                now.duration_since(f.seen_at).as_secs_f64() * 1000.0
-                            );
+                    match state {
+                        RecState::Recording if current.is_none() => {
+                            let now = Instant::now();
+                            println!("{}  ==== REC START", clock.now());
+                            last_rec_start = Some(now);
+                            let early: Vec<NewFile> = pre_rec
+                                .drain(..)
+                                .filter(|f| now.duration_since(f.seen_at) <= PRE_REC_WINDOW)
+                                .collect();
+                            for f in &early {
+                                println!(
+                                    "              {} was created {:.0} ms before REC was detected (cue phase)",
+                                    file_name(&f.path),
+                                    now.duration_since(f.seen_at).as_secs_f64() * 1000.0
+                                );
+                            }
+                            current = Some(TakeRun { started: now, started_wall: SystemTime::now(), stopped: None, files: early });
                         }
-                        current = Some(TakeRun { started: now, started_wall: SystemTime::now(), stopped: None, files: early });
-                    } else if was_rec {
-                        let now = Instant::now();
-                        let started = current.as_ref().map_or(now, |t| t.started);
-                        println!("{}  ==== REC STOP ({:.2} s), now {}", clock.now(), (now - started).as_secs_f64(), rec_label(state));
-                        if let Some(mut t) = current.take() {
-                            t.stopped = Some(now);
-                            finishing.push((tokio::time::Instant::now() + settle, t));
+                        // An unknown stretch inside a take does not end it; only a known stop does.
+                        RecState::NotRecording if current.is_some() => {
+                            let now = Instant::now();
+                            if let Some(mut t) = current.take() {
+                                println!("{}  ==== REC STOP ({:.2} s), now {}", clock.now(), (now - t.started).as_secs_f64(), rec_label(state));
+                                t.stopped = Some(now);
+                                finishing.push((tokio::time::Instant::now() + settle, t));
+                            }
                         }
-                    } else if state == RecState::Unknown || rec.is_none() {
-                        println!("{}  transport: {}", clock.now(), rec_label(state));
+                        _ => println!("{}  transport: {}", clock.now(), rec_label(state)),
                     }
                     rec = Some(state);
                 }
@@ -188,17 +247,24 @@ pub async fn run(config: &ClientConfig, args: &FilesArgs) -> Result<()> {
 
             _ = sleep_until(next_deadline), if next_deadline.is_some() => {
                 let (_, take) = finishing.remove(0);
-                finalize(client.as_ref(), &dir, take, tc_rate, session_rate).await;
+                summaries.retain(|h| !h.is_finished());
+                summaries.push(tokio::spawn(finalize(client.clone(), dir.clone(), take, tc_rate, session_rate)));
             }
         }
     }
 
+    if let Some(p) = poller {
+        p.abort();
+    }
+    for h in summaries {
+        let _ = h.await;
+    }
     for (_, take) in finishing.drain(..) {
-        finalize(client.as_ref(), &dir, take, tc_rate, session_rate).await;
+        finalize(client.clone(), dir.clone(), take, tc_rate, session_rate).await;
     }
     if let Some(take) = current.take() {
         println!("(REC still running at exit)");
-        finalize(client.as_ref(), &dir, take, tc_rate, session_rate).await;
+        finalize(client.clone(), dir.clone(), take, tc_rate, session_rate).await;
     }
     Ok(())
 }
@@ -209,13 +275,6 @@ fn signed_ms(a: Instant, b: Instant) -> f64 {
         (a - b).as_secs_f64() * 1000.0
     } else {
         -((b - a).as_secs_f64() * 1000.0)
-    }
-}
-
-async fn sleep_until(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(d) => tokio::time::sleep_until(d).await,
-        None => std::future::pending().await,
     }
 }
 
@@ -313,21 +372,29 @@ fn bwf_summary(info: &BwfInfo, tc_rate: TcRate) -> String {
     )
 }
 
+/// Prints the summary of one take as a single block (it runs in its own task, so its
+/// lines must not interleave with the live output).
 async fn finalize(
-    client: Option<&Client>,
-    dir: &Path,
+    client: Option<Client>,
+    dir: PathBuf,
     take: TakeRun,
     tc_rate: TcRate,
     session_rate: Option<u32>,
 ) {
+    let mut out = String::new();
+    let client = client.as_ref();
     let rec_secs = take.stopped.map(|s| (s - take.started).as_secs_f64());
-    println!(
+    let _ = writeln!(
+        out,
         "---- take summary: REC {} s, {} new file(s)",
         rec_secs.map_or("?".into(), |s| format!("{s:.2}")),
         take.files.len()
     );
     if take.files.is_empty() {
-        println!("     no new file for this REC (false start? QuickPunch? file appears later?)");
+        let _ = writeln!(
+            out,
+            "     no new file for this REC (false start? QuickPunch? file appears later?)"
+        );
     }
 
     let media = match client {
@@ -339,7 +406,8 @@ async fn finalize(
     for f in &take.files {
         let name = file_name(&f.path);
         let first_seen = signed_ms(f.seen_at, take.started);
-        println!(
+        let _ = writeln!(
+            out,
             "     {name}  ({})  first seen {first_seen:+.0} ms",
             describe(&f.parsed)
         );
@@ -351,20 +419,23 @@ async fn finalize(
         }
         match bwf::read(&f.path) {
             Ok(info) => {
-                println!("       final: {}", bwf_summary(&info, tc_rate));
+                let _ = writeln!(out, "       final: {}", bwf_summary(&info, tc_rate));
                 if let Some(sr) = session_rate
                     && info.sample_rate != sr
                 {
-                    println!(
+                    let _ = writeln!(
+                        out,
                         "       !! file sample rate {} differs from session {sr}",
                         info.sample_rate
                     );
                 }
                 if let (Some(c), Some(files)) = (client, &media) {
-                    compare_media_info(c, files, &f.path, &info).await;
+                    compare_media_info(&mut out, c, files, &f.path, &info).await;
                 }
             }
-            Err(e) => println!("       final: cannot read BWF: {e}"),
+            Err(e) => {
+                let _ = writeln!(out, "       final: cannot read BWF: {e}");
+            }
         }
     }
 
@@ -390,18 +461,20 @@ async fn finalize(
         } else {
             "!! take numbers differ between tracks"
         };
-        println!(
+        let _ = writeln!(
+            out,
             "     takes in this REC: {}  ({consistent})",
             list.join(", ")
         );
     }
-    if let Ok(existing) = watch::scan_takes(dir) {
-        print_latest(&existing);
+    if let Ok(existing) = watch::scan_takes(&dir) {
+        let _ = writeln!(out, "{}", latest_line(&existing));
     }
-    println!();
+    println!("{out}");
 }
 
 async fn compare_media_info(
+    out: &mut String,
     client: &Client,
     files: &[ptsl::types::FileLocation],
     path: &Path,
@@ -416,7 +489,10 @@ async fn compare_media_info(
             || f.path.ends_with(&format!(":{name}"))
     });
     let Some(loc) = found else {
-        println!("       GetMediaFileInfo: file not in GetFileLocation list (yet)");
+        let _ = writeln!(
+            out,
+            "       GetMediaFileInfo: file not in GetFileLocation list (yet)"
+        );
         return;
     };
     match client.media_file_info(&loc.file_id).await {
@@ -433,7 +509,8 @@ async fn compare_media_info(
             } else {
                 format!("DIFF {:+}", a.length.length - info.frames as i64)
             };
-            println!(
+            let _ = writeln!(
+                out,
                 "       GetMediaFileInfo: original_timestamp {} ({}) [{ts_cmp}], length {} ({}) [{len_cmp}]",
                 a.original_timestamp.location,
                 a.original_timestamp.time_type,
@@ -441,23 +518,28 @@ async fn compare_media_info(
                 a.length.time_type
             );
         }
-        Err(e) => println!("       GetMediaFileInfo failed: {e}"),
+        Err(e) => {
+            let _ = writeln!(out, "       GetMediaFileInfo failed: {e}");
+        }
     }
 }
 
 fn print_latest(takes: &[watch::TakeFile]) {
+    if !takes.is_empty() {
+        println!("{}", latest_line(takes));
+    }
+}
+
+fn latest_line(takes: &[watch::TakeFile]) -> String {
     let mut tracks: Vec<&str> = takes.iter().map(|t| t.name.track.as_str()).collect();
     tracks.sort_unstable();
     tracks.dedup();
-    if tracks.is_empty() {
-        return;
-    }
     let latest: Vec<String> = tracks
         .iter()
         .filter_map(|tr| watch::latest_take(takes, tr).map(|t| format!("{tr} → {}", t.name.take)))
         .collect();
-    println!(
+    format!(
         "     current take (newest file) per track: {}",
         latest.join(", ")
-    );
+    )
 }

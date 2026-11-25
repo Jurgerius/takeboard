@@ -14,7 +14,7 @@ use ptsl::{Client, ClientConfig, Command, EventKind, RpcMode, Version};
 use tokio_stream::StreamExt as _;
 
 use crate::stats::LatencyStats;
-use crate::util::{Clock, rec_label};
+use crate::util::{Clock, STALE_AFTER, rec_label, transport_state_watched};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -266,6 +266,7 @@ async fn cmd_watch(config: &ClientConfig, interval: Duration) -> Result<()> {
     let mut stats = LatencyStats::default();
     let mut last: Option<String> = None;
     let mut last_rec: Option<RecState> = None;
+    let mut last_valid: Option<Instant> = None;
     let mut consecutive_errors = 0u32;
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
@@ -276,14 +277,30 @@ async fn cmd_watch(config: &ClientConfig, interval: Duration) -> Result<()> {
             _ = ticker.tick() => {}
         }
         let t = Instant::now();
-        match client.transport_state().await {
+        let result = transport_state_watched(&client, last_valid, || {
+            if last_rec != Some(RecState::Unknown) {
+                println!(
+                    "{}  STALE / UNKNOWN: no valid answer for {} ms, call still running",
+                    clock.now(),
+                    STALE_AFTER.as_millis()
+                );
+                last = Some("<stale>".into());
+                last_rec = Some(RecState::Unknown);
+            }
+        })
+        .await;
+        match result {
             Ok(state) => {
                 stats.record(t.elapsed());
+                last_valid = Some(Instant::now());
                 consecutive_errors = 0;
                 let label = state.current_setting.to_string();
-                let rec = state.rec_state();
+                let rec = state.rec_state_after(last_rec.unwrap_or(RecState::Unknown));
                 if last.as_deref() != Some(label.as_str()) {
                     let marker = match (last_rec, rec) {
+                        (Some(RecState::Unknown), RecState::Recording | RecState::NotRecording) => {
+                            "  (state valid again)"
+                        }
                         (Some(RecState::Recording), RecState::Recording)
                         | (_, RecState::NotRecording)
                         | (None, _) => "",
