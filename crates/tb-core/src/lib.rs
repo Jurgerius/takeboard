@@ -5,7 +5,8 @@
 //! Pro Tools. The rules come from the bible and the phase 1 report:
 //!
 //! - The take number is the suffix of the newest file on the reference track (CLAUDE.md,
-//!   rule 4). It never goes down when a file is deleted, because Pro Tools never reuses a
+//!   rule 4), judged by birth time. Deleting that file does not change it, because Pro Tools
+//!   never reuses a
 //!   number. A playlist (`Vn1.01`) belongs to its track (`Vn1`).
 //! - REC is shown only while the last valid transport answer says recording. An answer older
 //!   than [`STALE_AFTER_MS`] makes the state unknown: the display dims with no number, REC or
@@ -223,6 +224,8 @@ struct Run {
     pass_end: Option<Ms>,
     reference: Option<String>,
     fallback: bool,
+    /// Tracks armed when the take started (for the fallback number).
+    armed: BTreeSet<String>,
     files: Vec<String>,
 }
 
@@ -267,8 +270,9 @@ pub struct Core {
     last_stopped: Option<Ms>,
     tracks: Option<Tracks>,
     quick_punch: bool,
-    /// Highest take ever seen per raw track name in this session. Never lowered.
-    ever: BTreeMap<String, u32>,
+    /// Newest take file ever seen per raw track name in this session, as (birth, take).
+    /// Deleting the file does not remove it, so the number never goes back.
+    ever: BTreeMap<String, (Option<Ms>, u32)>,
     known: BTreeMap<String, KnownFile>,
     /// Take files that appeared while no pass was running (cue phase before `Recording`).
     pending: Vec<(String, Ms)>,
@@ -318,7 +322,7 @@ impl Core {
         self.tc_rate = tc_rate;
         for f in existing {
             if let ParsedName::Take(t) = name::parse(&f.name) {
-                self.bump(&t.track, t.take);
+                self.bump(&t.track, t.take, f.birth);
                 self.known.insert(
                     f.name.clone(),
                     KnownFile {
@@ -408,7 +412,7 @@ impl Core {
             self.pending.push((name.to_string(), birth));
             return;
         }
-        self.bump(&t.track, t.take);
+        self.bump(&t.track, t.take, Some(birth));
         self.known.insert(
             name.to_string(),
             KnownFile {
@@ -422,11 +426,18 @@ impl Core {
     }
 
     /// A file disappeared (Clear → Delete). The take number does not go down.
+    ///
+    /// A file of a take that is not in the log yet stays with that take: deleting it right
+    /// after the stop must not change what was recorded.
     pub fn file_removed(&mut self, name: &str) {
-        self.known.remove(name);
         self.pending.retain(|(n, _)| n != name);
-        for run in self.run.iter_mut().chain(self.finishing.iter_mut()) {
-            run.files.retain(|f| f != name);
+        let in_take = self
+            .run
+            .iter()
+            .chain(self.finishing.iter())
+            .any(|r| r.files.iter().any(|f| f == name));
+        if !in_take {
+            self.known.remove(name);
         }
     }
 
@@ -562,9 +573,10 @@ impl Core {
         self.tracks = None;
     }
 
-    fn bump(&mut self, track: &str, take: u32) {
-        let e = self.ever.entry(track.to_string()).or_insert(take);
-        *e = (*e).max(take);
+    /// Remembers a take file if it is the newest on its track (birth time, then number).
+    fn bump(&mut self, track: &str, take: u32, birth: Option<Ms>) {
+        let e = self.ever.entry(track.to_string()).or_insert((birth, take));
+        *e = (*e).max((birth, take));
     }
 
     /// Track a file name belongs to: `Vn1.01` (a playlist) belongs to `Vn1`.
@@ -585,12 +597,14 @@ impl Core {
         }
     }
 
+    /// Take of the newest file on `track` (all its playlists).
     fn latest_on(&self, track: &str) -> Option<u32> {
         self.ever
             .iter()
             .filter(|(t, _)| self.base_track(t) == track)
-            .map(|(_, n)| *n)
+            .map(|(_, e)| *e)
             .max()
+            .map(|(_, n)| n)
     }
 
     fn armed(&self) -> Vec<&String> {
@@ -650,17 +664,14 @@ impl Core {
             && let Some(r) = run.reference.as_deref()
         {
             let on_ref = files.iter().filter(|(t, _)| t == r).map(|(_, n)| *n).max();
-            if on_ref.is_some() {
-                return (on_ref, false);
-            }
-            if !self.reference_unusable(Some(r)) {
-                return (None, false);
-            }
+            // No file yet: provisional while recording, flagged in the log.
+            return (on_ref, false);
         }
-        let armed = self.armed();
+        // Fallback over the tracks armed when this take started, so arming changes after
+        // the stop do not rewrite it.
         let n = files
             .iter()
-            .filter(|(t, _)| armed.is_empty() || armed.contains(&t))
+            .filter(|(t, _)| run.armed.is_empty() || run.armed.contains(t))
             .map(|(_, n)| *n)
             .max();
         (n, true)
@@ -697,6 +708,7 @@ impl Core {
             pass_end: None,
             reference,
             fallback,
+            armed: self.armed().into_iter().cloned().collect(),
             files: Vec::new(),
         };
         self.next_seq += 1;
@@ -705,7 +717,7 @@ impl Core {
             if run.holds_birth(birth) {
                 run.files.push(name.clone());
             }
-            self.adopt(&name);
+            self.adopt(&name, birth);
         }
         // The agent started during this REC: the files Pro Tools is writing were already
         // there at session open.
@@ -739,22 +751,22 @@ impl Core {
             if birth > at - BIRTH_SLACK_MS {
                 self.pending.push((name, birth));
             } else {
-                self.adopt(&name);
+                self.adopt(&name, birth);
             }
         }
     }
 
     /// Records a pending file as known (it now counts for the take number).
-    fn adopt(&mut self, name: &str) {
+    fn adopt(&mut self, name: &str, birth: Ms) {
         if let ParsedName::Take(t) = name::parse(name) {
-            self.bump(&t.track, t.take);
+            self.bump(&t.track, t.take, Some(birth));
             self.known.insert(
                 name.to_string(),
                 KnownFile {
                     track: t.track,
                     take: t.take,
                     header: None,
-                    birth: None,
+                    birth: Some(birth),
                     being_recorded: false,
                 },
             );

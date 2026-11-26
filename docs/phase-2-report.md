@@ -17,7 +17,7 @@ armnuté stopy `Decca`, `Vla`, `Vc`, `Cb`, referenční `Decca`). Dvě věci zů
 | 8. Testy bez Pro Tools | hotovo: 19 scénářů `tb-core`, 2 testy agenta s falešným Pro Tools a skutečnou složkou |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (84 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v cloudu sestaví a otestuje.
+jsou čisté (93 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v cloudu sestaví a otestuje.
 
 ### Jak to funguje
 
@@ -34,8 +34,9 @@ jsou čisté (84 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v clou
 - QuickPunch: další punch-in v témže průchodu je týž záběr (`punches` + 1, `rec_ms` se sčítá).
   Mimo QuickPunch je punch-in po punch-outu do `Playing` nový záběr a soubor narozený po
   punch-outu patří k němu.
-- Číslo mezi záběry je nejvyšší číslo, jaké kdy na referenční stopě bylo (přes všechny playlisty
-  stopy). Smazaný soubor ho nesníží.
+- Číslo mezi záběry je přípona nejnovějšího souboru na referenční stopě podle času vzniku
+  (přes všechny playlisty stopy), jak říká pravidlo 4. Smazání souboru ho nezmění a soubor
+  smazaný před zapsáním záběru do logu zůstane u záběru.
 - Agent: transport ve vlastní úloze (100 ms), session, stopy a record mode ve druhé (1 s), složka
   přes `FolderWatcher`. Displej se vyhodnocuje každých 50 ms. Po konci průchodu a 1 s počkání
   agent proskenuje složku (bible: kontrolní sken), přečte konečné hlavičky a uzavře záběr.

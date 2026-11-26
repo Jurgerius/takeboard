@@ -609,3 +609,69 @@ fn file_born_before_a_stop_belongs_to_that_take_despite_the_tolerance() {
     let b = s.core.finalize_due(s.now).unwrap();
     assert_eq!(b.files, vec!["Decca_10.wav"]);
 }
+
+#[test]
+fn last_take_is_the_newest_file_not_the_highest_number() {
+    let mut core = Core::new(0);
+    core.session_opened(
+        TcRate::integer(25),
+        &[
+            ExistingFile {
+                name: "Decca_07.wav".into(),
+                birth: Some(1_000),
+                being_recorded: false,
+            },
+            ExistingFile {
+                name: "Decca_03.wav".into(),
+                birth: Some(2_000),
+                being_recorded: false,
+            },
+        ],
+    );
+    core.tracks(vec!["Decca".into()], vec!["Decca".into()]);
+    core.set_reference(Some("Decca".into()));
+    core.transport(3_000, Rec::NotRecording, true);
+    let d = core.display(3_050).shown.unwrap();
+    assert_eq!((d.take, d.next), (Some(3), Some(4)));
+}
+
+#[test]
+fn deleting_a_file_before_the_take_is_logged_keeps_the_take() {
+    let mut s = Sim::standard();
+    s.run_to(1000);
+    s.file("Decca_09.wav", 1020);
+    s.rec_on();
+    s.run_to(1400);
+    s.stop();
+    s.run_to(1600);
+    // Clear → Delete right after the stop, before the take is finalized.
+    s.core.file_removed("Decca_09.wav");
+    let r = s.finalize(19_200);
+    assert_eq!(r.take, Some(9));
+    assert!(!r.no_file);
+    assert_eq!(r.files, vec!["Decca_09.wav"]);
+}
+
+#[test]
+fn fallback_number_uses_the_tracks_armed_when_the_take_started() {
+    let mut s = Sim::new(
+        &["Decca_08.wav", "Vla_03.wav", "Vc_02.wav"],
+        &["Decca", "Vla", "Vc"],
+        &["Vla", "Vc"],
+    );
+    s.run_to(1000);
+    s.rec_on();
+    s.file("Vla_04.wav", 1020);
+    s.file("Vc_03.wav", 1021);
+    assert_eq!(s.shown().take, Some(4));
+    s.run_to(3000);
+    s.stop();
+    // Vla is disarmed before the take is finalized.
+    s.core.tracks(
+        vec!["Decca".into(), "Vla".into(), "Vc".into()],
+        vec!["Vc".into()],
+    );
+    let r = s.finalize(90_000);
+    assert_eq!(r.take, Some(4));
+    assert_eq!(r.mismatch, vec![("Vc".to_string(), 3)]);
+}
