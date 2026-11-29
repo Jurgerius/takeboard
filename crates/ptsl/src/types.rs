@@ -65,11 +65,30 @@ impl TransportState {
     /// REC stays lit until the transport is `Stopped`: `IsStopping` keeps the previous state
     /// (REC after recording, not-rec after playing, unknown when the previous state was not
     /// known). A punch-out goes straight from recording to playing and ends REC.
+    /// `true` only for `Stopped` (the end of a pass; not `IsStopping`).
+    pub fn is_stopped(&self) -> bool {
+        self.current_setting
+            .is(pb::TransportState::TsTransportStopped)
+    }
+
     pub fn rec_state_after(&self, previous: RecState) -> RecState {
         match self.current_setting.known() {
             Some(pb::TransportState::TsTransportIsStopping) => previous,
             _ => self.rec_state(),
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RecordMode {
+    pub current_setting: EnumValue<pb::RecordMode>,
+}
+
+impl RecordMode {
+    /// QuickPunch records the whole Play pass into one file (phase 1 test).
+    pub fn is_quick_punch(&self) -> bool {
+        self.current_setting.is(pb::RecordMode::RmQuickPunch)
     }
 }
 
@@ -308,6 +327,8 @@ mod tests {
             );
         }
         let stopped = parse(r#"{"current_setting":"TState_TransportStopped"}"#);
+        assert!(stopped.is_stopped());
+        assert!(!parse(r#"{"current_setting":"TS_TransportIsStopping"}"#).is_stopped());
         assert_eq!(
             stopped.rec_state_after(RecState::Recording),
             RecState::NotRecording
@@ -323,6 +344,19 @@ mod tests {
             unknown.rec_state_after(RecState::Recording),
             RecState::Unknown
         );
+    }
+
+    #[test]
+    fn record_mode_old_and_new_names() {
+        for json in [
+            r#"{"current_setting":"RM_QuickPunch"}"#,
+            r#"{"current_setting":"RMode_QuickPunch"}"#,
+        ] {
+            let m: RecordMode = serde_json::from_str(json).unwrap();
+            assert!(m.is_quick_punch(), "{json}");
+        }
+        let m: RecordMode = serde_json::from_str(r#"{"current_setting":"RM_Normal"}"#).unwrap();
+        assert!(!m.is_quick_punch());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 - Zadání: [bible projektu](https://claude.ai/artifact/Vwd4U8wS8J1nPLSvJU1Y2r)
 - Pravidla pro Claude Code: `CLAUDE.md`
 - Pravidla pro Codex (review PR): `AGENTS.md`, `docs/REVIEW_CHECKLIST.md`
-- Aktuální fáze: `docs/phase-1.md`
+- Aktuální fáze: `docs/phase-2.md`
 
 ## Než začneš
 
@@ -28,3 +28,12 @@ cargo run -p tb-probe -- raw GetRecordMode   # libovolný povolený (čtecí) p�
 ```
 
 `tb-probe` posílá jen čtecí příkazy z allowlistu, do Pro Tools nic nezapisuje.
+
+## tb-agent (fáze 2)
+
+```
+cargo run -p agent --bin tb-agent -- --ref Decca   # číslo záběru, REC a log záběrů
+```
+
+Vypisuje, co by ukázal displej (číslo, REC, zešednutí, varování), a po každém záběru jeho
+záznam (číslo, TC start a konec, délka, soubory). Ctrl+C vypíše log celého běhu.

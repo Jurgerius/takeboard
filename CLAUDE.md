@@ -69,7 +69,7 @@ Cíl: co nejstarší i nejnovější Pro Tools zároveň.
 | `ptsl` | klient PTSL vygenerovaný z `proto/PTSL.proto`, allowlist příkazů, detekce verze |
 | `watcher` | sledování složky Audio Files, parser názvů souborů, čtení BWF |
 | `agent` | běží u Pro Tools, spojuje `ptsl` a `watcher`, vysílá události (WebSocket) |
-| `core` | logika záběrů, log v SQLite, nastavení session |
+| `tb-core` | logika záběrů, log v SQLite, nastavení session (`core` je v Rustu vyhrazené jméno) |
 | `server` | webový displej a WebSocket pro iPady |
 | `export` | CSV, Excel, PDF |
 | `app` | Tauri aplikace: plovoucí okno, log, nastavení |
