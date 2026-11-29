@@ -136,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
                 AgentEvent::Session(None) => println!("{}  session closed", clock()),
                 AgentEvent::Note(n) => println!("{}  {n}", clock()),
                 AgentEvent::FileRemoved(f) => println!("{}  file removed: {f}", clock()),
+                AgentEvent::Heartbeat => {}
                 AgentEvent::Reference(r) => println!(
                     "{}  reference track: {}",
                     clock(),

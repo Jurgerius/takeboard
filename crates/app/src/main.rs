@@ -390,10 +390,17 @@ fn on_take(s: &mut AppState, record: &TakeRecord, tc_rate: TcRate) {
         .map(|(_, l, o)| (l.clone(), *o))
         .unwrap_or_else(|| (s.label.clone(), s.offset));
     s.rec_labels.retain(|(t, ..)| *t > record.recorded_at);
-    if let Some(log) = s.log.as_mut()
-        && let Err(e) = log.add(record, &label, offset, tc_rate, false)
-    {
-        s.note = Some(format!("Cannot write the take log: {e}"));
+    if let Some(log) = s.log.as_mut() {
+        // Recovery may have added this take from its file already (reference changed in
+        // the settle second): the agent's own entry replaces it.
+        if let Ok(takes) = log.takes() {
+            for t in takes.iter().filter(|t| t.recovered && same_take(t, record)) {
+                let _ = log.remove(t.id);
+            }
+        }
+        if let Err(e) = log.add(record, &label, offset, tc_rate, false) {
+            s.note = Some(format!("Cannot write the take log: {e}"));
+        }
     }
     mark_deleted(s);
 }
@@ -411,6 +418,14 @@ fn mark_deleted(s: &mut AppState) {
             let _ = log.set_deleted(t.id);
         }
     }
+}
+
+/// A recovered entry for the same take: same number and one of its files, born at or after
+/// the take's first punch-in (a cue file can be up to a second earlier).
+fn same_take(t: &LoggedTake, record: &TakeRecord) -> bool {
+    t.record.take == record.take
+        && t.record.files.iter().any(|f| record.files.contains(f))
+        && t.record.recorded_at + 1000 >= record.recorded_at
 }
 
 /// The file `name` born at `born` is a logged take's own file. After an Undo Pro Tools gives
@@ -539,6 +554,11 @@ fn agent_ms(t: std::time::SystemTime) -> i64 {
 fn on_agent_event(app: &tauri::AppHandle, shared: &Shared, ev: AgentEvent) {
     let mut s = shared.lock().expect("state lock");
     match ev {
+        // The windows dim when these stop (agent or event delivery stuck, rule 1).
+        AgentEvent::Heartbeat => {
+            let _ = app.emit("alive", ());
+            return;
+        }
         AgentEvent::Display(d) => on_display(&mut s, d),
         AgentEvent::Take { record, tc_rate } => on_take(&mut s, &record, tc_rate),
         AgentEvent::Session(opened) => on_session(&mut s, opened),
@@ -1030,6 +1050,36 @@ mod tests {
         // Same name, born after an Undo: a new take that recovery must add.
         assert!(!is_logged(&takes, "Vla.06_07.wav", Some(20_000)));
         assert!(!is_logged(&takes, "Vla.06_08.wav", Some(9_900)));
+    }
+
+    #[test]
+    fn agent_entry_replaces_the_recovered_one() {
+        let mut s = state();
+        let dir = std::env::temp_dir().join(format!("tb-dup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.log = Some(TakeLog::open(&dir, &dir.join("cache"), "x").unwrap());
+        // An older take with the same file name (before an Undo) stays.
+        let mut old = logged(0, 7, 0, 1).record;
+        old.files = vec!["Vla_07.wav".into()];
+        old.recorded_at = 1_000;
+        let log = s.log.as_mut().unwrap();
+        log.add(&old, &Label::default(), 0, TcRate::integer(25), true)
+            .unwrap();
+        // Recovery found the file (born 100 ms before REC) during the settle second.
+        let mut recovered = old.clone();
+        recovered.recorded_at = 59_900;
+        log.add(&recovered, &Label::default(), 0, TcRate::integer(25), true)
+            .unwrap();
+        let mut r = old.clone();
+        r.recorded_at = 60_000;
+        r.rec_ms = 3_000;
+        on_take(&mut s, &r, TcRate::integer(25));
+        let takes = s.log.as_ref().unwrap().takes().unwrap();
+        assert_eq!(takes.len(), 2);
+        assert_eq!(takes[0].record.recorded_at, 1_000);
+        assert!(!takes[1].recovered);
+        assert_eq!(takes[1].record.recorded_at, 60_000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

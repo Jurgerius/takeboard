@@ -21,7 +21,7 @@ Stav: **hotovo.** Test na Pro Tools 2025.06 proběhl 29. 11. 2026 v testovací s
 | Navíc: číslo příštího záběru (posun) | hotovo: „Next take“ v hlavním okně, posun se uloží k session a ke každému záběru |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (117 testů). Spuštění: `cargo run -p app` (binárka `takeboard`).
+jsou čisté (118 testů). Spuštění: `cargo run -p app` (binárka `takeboard`).
 
 ### Jak to funguje
 
@@ -63,6 +63,10 @@ jsou čisté (117 testů). Spuštění: `cargo run -p app` (binárka `takeboard`
   Číslo se po zmizení nejnovějšího souboru vrátí na nejnovější soubor, který zbyl, takže
   „Next“ sedí s tím, co Pro Tools po Undo použije (rozhodnutí Juraje 29. 11. 2026; dřív číslo
   nikdy neklesalo).
+- **Hlídání v oknech (pravidlo 1):** agent posílá při každém ticku displeje (50 ms) heartbeat.
+  Když přestane chodit (agent nebo doručování událostí se zasekne), okna sama po 300 ms
+  zešednou bez čísla a REC a po 2 s ukážou „Connection lost“. Nespoléhají na to, že jim někdo
+  pošle nový stav.
 - Take window nikdy nebere fokus: vzniká s `focus: false` a appka nikde nevolá `set_focus`.
   Zavření okna ho jen skryje, zpět ho vrátí tlačítko v hlavním okně.
 

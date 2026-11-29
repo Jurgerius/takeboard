@@ -367,6 +367,14 @@ impl TakeLog {
         Ok(())
     }
 
+    /// Removes a row. Only for an entry recovery added for a take the agent then logged
+    /// itself, so the take is not in the log twice.
+    pub fn remove(&mut self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM takes WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
     /// The take's files are gone (Undo after recording): flagged and hidden from exports.
     /// The row stays, so the log still shows that the take happened.
     pub fn set_deleted(&mut self, id: i64) -> Result<()> {

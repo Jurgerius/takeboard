@@ -72,6 +72,9 @@ pub enum AgentEvent {
     Note(String),
     /// A take file was removed from Audio Files (e.g. Undo after recording).
     FileRemoved(String),
+    /// Sent on every display tick: the agent is alive and its display is current. A
+    /// receiver that stops getting it must treat the display as unverified (rule 1).
+    Heartbeat,
 }
 
 enum Msg {
@@ -341,6 +344,7 @@ pub async fn run<H: Host>(
                     let _ = events.send(AgentEvent::Display(d.clone()));
                     last_display = Some(d);
                 }
+                let _ = events.send(AgentEvent::Heartbeat);
             }
         }
     }
