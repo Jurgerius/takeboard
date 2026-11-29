@@ -80,6 +80,9 @@ pub struct Shown {
     pub next: Option<u32>,
     /// When the current REC (punch) started, for the running time.
     pub rec_since: Option<Ms>,
+    /// When the take being recorded started (its first punch-in): the same for every
+    /// punch-in of a QuickPunch pass, and the take's `recorded_at` in the log.
+    pub take_started: Option<Ms>,
     pub warnings: Vec<Warning>,
 }
 
@@ -611,6 +614,7 @@ impl Core {
                     fallback,
                     next: None,
                     rec_since: Some(since),
+                    take_started: Some(run.first_rec),
                     warnings,
                 }
             }
@@ -632,6 +636,7 @@ impl Core {
                     fallback,
                     next: Some(take.map_or(1, |t| t + 1)),
                     rec_since: None,
+                    take_started: None,
                     warnings,
                 }
             }

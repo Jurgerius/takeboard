@@ -279,7 +279,8 @@ fn quick_punch_pass_with_two_punch_ins_is_one_take() {
     s.file("Decca_09.wav", 1005);
     s.run_to(2000);
     s.rec_on();
-    assert_eq!(s.shown().take, Some(9));
+    let first = s.shown();
+    assert_eq!(first.take, Some(9));
     s.run_to(3400);
     s.play();
     let between = s.shown();
@@ -296,12 +297,15 @@ fn quick_punch_pass_with_two_punch_ins_is_one_take() {
         second.warnings.is_empty(),
         "no 'No file' on the second punch-in"
     );
+    assert_ne!(second.rec_since, first.rec_since);
+    assert_eq!(second.take_started, first.take_started, "one take");
     s.play();
     s.run_to(8000);
     s.stop();
     let r = s.finalize(340_000);
     assert_eq!(r.take, Some(9));
     assert_eq!(r.punches, 2);
+    assert_eq!(Some(r.recorded_at), first.take_started);
     assert_eq!(r.rec_ms, 1400 + 2600);
     assert!(
         s.core.finalize_due(s.now + 5000).is_none(),

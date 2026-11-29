@@ -59,6 +59,8 @@ struct DisplayView {
     fallback: bool,
     next: Option<u32>,
     rec_since: Option<i64>,
+    /// First punch-in of the take being recorded (key of the label and offset snapshot).
+    take_started: Option<i64>,
     warnings: Vec<&'static str>,
     /// The number in the file name when the board number differs (take offset).
     file_take: Option<u32>,
@@ -135,6 +137,7 @@ fn display_view(d: Option<&Display>) -> DisplayView {
             fallback: false,
             next: None,
             rec_since: None,
+            take_started: None,
             warnings: Vec::new(),
             file_take: None,
             file_next: None,
@@ -156,6 +159,7 @@ fn display_view(d: Option<&Display>) -> DisplayView {
             fallback: s.fallback,
             next: s.next,
             rec_since: s.rec_since,
+            take_started: s.take_started,
             warnings: s.warnings.iter().map(|w| w.text()).collect(),
             file_take: None,
             file_next: None,
@@ -181,12 +185,20 @@ fn board(file: Option<u32>, offset: i64) -> (Option<u32>, Option<u32>) {
 /// uses the current one.
 fn apply_offset(v: &mut DisplayView, s: &AppState, logged: &[LoggedTake]) {
     let take_offset = if v.rec {
-        v.rec_since
+        v.take_started
             .and_then(|since| s.rec_labels.iter().find(|(t, ..)| *t == since))
             .map_or(s.offset, |(_, _, o)| *o)
     } else {
+        // The logged take with this number on the current reference track (any playlist).
+        let family = s.reference.as_deref().map(tb_core::playlist_family);
         v.take
-            .and_then(|n| logged.iter().rev().find(|t| t.record.take == Some(n)))
+            .and_then(|n| {
+                logged.iter().rev().find(|t| {
+                    !t.deleted
+                        && t.record.take == Some(n)
+                        && t.record.ref_track.as_deref().map(tb_core::playlist_family) == family
+                })
+            })
             .map_or(s.offset, |t| t.offset)
     };
     (v.take, v.file_take) = board(v.take, take_offset);
@@ -353,9 +365,14 @@ fn on_session(s: &mut AppState, opened: Option<(PathBuf, TcRate)>) {
     s.audio_dir = Some(audio_dir);
 }
 
-/// Remembers the label and take offset when a REC (punch-in) starts.
+/// Remembers the label and take offset when a take starts. Further punch-ins of the same
+/// QuickPunch take keep them: a change applies from the next take.
 fn on_display(s: &mut AppState, d: Display) {
-    if let Some(since) = d.shown.as_ref().filter(|x| x.rec).and_then(|x| x.rec_since)
+    if let Some(since) = d
+        .shown
+        .as_ref()
+        .filter(|x| x.rec)
+        .and_then(|x| x.take_started)
         && !s.rec_labels.iter().any(|(t, ..)| *t == since)
     {
         s.rec_labels.push((since, s.label.clone(), s.offset));
@@ -844,6 +861,7 @@ mod tests {
                 fallback: false,
                 next: None,
                 rec_since: Some(since),
+                take_started: Some(since),
                 warnings: Vec::new(),
             }),
         }
@@ -878,6 +896,7 @@ mod tests {
                 fallback: false,
                 next: Some(next),
                 rec_since: None,
+                take_started: None,
                 warnings: Vec::new(),
             }),
         }
@@ -920,6 +939,41 @@ mod tests {
         assert_eq!((t.record.take, t.board_take()), (Some(49), Some(100)));
         let v = take_view(&t);
         assert_eq!((v.take, v.file_take), (Some(100), Some(49)));
+
+        // QuickPunch: a second punch-in of the same take keeps the snapshot from the first.
+        s.offset = 51;
+        let mut first = rec_display(5000);
+        first.shown.as_mut().unwrap().take = Some(50);
+        on_display(&mut s, first);
+        s.offset = 0; // "Use file numbers" during the first punch-in
+        let mut second = rec_display(8000);
+        let x = second.shown.as_mut().unwrap();
+        x.take = Some(50);
+        x.take_started = Some(5000);
+        on_display(&mut s, second);
+        let mut v = display_view(s.display.as_ref());
+        apply_offset(&mut v, &s, &[]);
+        assert_eq!(v.take, Some(101), "same take, same number");
+        let mut r = logged(0, 50, 0, 1).record;
+        r.recorded_at = 5000;
+        on_take(&mut s, &r, TcRate::integer(25));
+        let t = s.log.as_ref().unwrap().takes().unwrap().pop().unwrap();
+        assert_eq!(t.board_take(), Some(101));
+
+        // Between takes, a logged take of another reference track with the same file
+        // number does not lend its offset.
+        let mut decca = logged(1, 8, 0, 1);
+        decca.record.ref_track = Some("Decca".into());
+        decca.offset = 92;
+        s.reference = Some("Vla".into());
+        s.display = Some(between_takes(8, 9));
+        let mut v = display_view(s.display.as_ref());
+        apply_offset(&mut v, &s, std::slice::from_ref(&decca));
+        assert_eq!((v.take, v.next), (Some(8), Some(9)));
+        s.reference = Some("Decca".into());
+        let mut v = display_view(s.display.as_ref());
+        apply_offset(&mut v, &s, std::slice::from_ref(&decca));
+        assert_eq!(v.take, Some(100));
 
         // Unverified state: still no number (rule 1).
         s.display = Some(Display {
