@@ -233,9 +233,9 @@ fn take_view(t: &LoggedTake) -> TakeView {
 }
 
 /// The newest logged take whose file covers `pos` (works while clips stay where they were
-/// recorded).
+/// recorded). Undone takes are left out: their file is gone.
 fn take_at(takes: &[LoggedTake], pos: u64) -> Option<&LoggedTake> {
-    takes.iter().rev().find(|t| {
+    takes.iter().rev().filter(|t| !t.deleted).find(|t| {
         let r = &t.record;
         matches!((r.tc_start_samples, r.frames), (Some(s), Some(f)) if f > 0 && pos >= s && pos < s + f)
     })
@@ -396,6 +396,15 @@ fn mark_deleted(s: &mut AppState) {
     }
 }
 
+/// The file `name` born at `born` is a logged take's own file. After an Undo Pro Tools gives
+/// the next take the same name, so a file born after the logged take ended is a new one.
+fn is_logged(takes: &[LoggedTake], name: &str, born: Option<i64>) -> bool {
+    takes.iter().any(|t| {
+        t.record.files.iter().any(|f| f == name)
+            && born.is_none_or(|b| b <= t.record.recorded_at + t.record.rec_ms + 1000)
+    })
+}
+
 fn undone(t: &LoggedTake, dir: &Path) -> bool {
     let r = &t.record;
     let Some(reference) = r.ref_track.as_deref() else {
@@ -411,13 +420,14 @@ fn undone(t: &LoggedTake, dir: &Path) -> bool {
                 .is_some_and(|n| tb_core::playlist_family(&n.track) == family)
         })
         .collect();
-    let ended = r.recorded_at + r.rec_ms;
     !on_ref.is_empty()
         && on_ref.iter().all(|f| {
             match std::fs::metadata(dir.join(f.as_str())) {
                 Err(e) => e.kind() == std::io::ErrorKind::NotFound,
                 // Same name, newer file: a later take after an Undo.
-                Ok(m) => m.created().is_ok_and(|c| agent_ms(c) > ended + 1000),
+                Ok(m) => m
+                    .created()
+                    .is_ok_and(|c| !is_logged(std::slice::from_ref(t), f, Some(agent_ms(c)))),
             }
         })
 }
@@ -450,7 +460,7 @@ fn recover(s: &mut AppState) {
     let Some(log) = s.log.as_mut() else {
         return;
     };
-    let (Ok(logged), Ok(since)) = (log.logged_files(), log.created_at()) else {
+    let (Ok(logged), Ok(since)) = (log.takes(), log.created_at()) else {
         return;
     };
     let Ok(files) = watch::scan_takes(&dir) else {
@@ -468,7 +478,7 @@ fn recover(s: &mut AppState) {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let born = f.created.map(agent_ms);
-        if !on_ref || logged.contains(&file_name) || born.is_none_or(|b| b <= since) {
+        if !on_ref || born.is_none_or(|b| b <= since) || is_logged(&logged, &file_name, born) {
             continue;
         }
         let Ok(h) = bwf::read(&f.path) else { continue };
@@ -955,6 +965,20 @@ mod tests {
     }
 
     #[test]
+    fn recovery_tells_a_reused_file_name_from_the_logged_one() {
+        let mut t = logged(1, 7, 0, 1);
+        t.record.files = vec!["Vla.06_07.wav".into()];
+        t.record.recorded_at = 10_000;
+        t.record.rec_ms = 2_000;
+        let takes = [t];
+        // The logged take's own file (cue file born just before REC).
+        assert!(is_logged(&takes, "Vla.06_07.wav", Some(9_900)));
+        // Same name, born after an Undo: a new take that recovery must add.
+        assert!(!is_logged(&takes, "Vla.06_07.wav", Some(20_000)));
+        assert!(!is_logged(&takes, "Vla.06_08.wav", Some(9_900)));
+    }
+
+    #[test]
     fn take_under_the_cursor() {
         let takes = vec![logged(1, 14, 1000, 500), logged(2, 15, 2000, 500)];
         assert_eq!(take_at(&takes, 1200).map(|t| t.id), Some(1));
@@ -964,6 +988,11 @@ mod tests {
         // Overlapping takes (recorded over the same place): the newest wins.
         let takes = vec![logged(1, 14, 1000, 500), logged(2, 16, 1100, 500)];
         assert_eq!(take_at(&takes, 1200).map(|t| t.id), Some(2));
+        // An undone take is not played: the older take under it is.
+        let mut undone = logged(2, 16, 1100, 500);
+        undone.deleted = true;
+        let takes = vec![logged(1, 14, 1000, 500), undone];
+        assert_eq!(take_at(&takes, 1200).map(|t| t.id), Some(1));
     }
 
     #[test]
