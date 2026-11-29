@@ -498,7 +498,7 @@ fn recover(s: &mut AppState) {
     let Ok(files) = watch::scan_takes(&dir) else {
         return;
     };
-    // One entry per take number (non-interleaved .L/.R files are one take).
+    // One entry per pass (non-interleaved .L/.R files are one take).
     let mut missing: Vec<TakeRecord> = Vec::new();
     for f in files {
         // All playlists of the reference track (`Vla`, `Vla.01`, …).
@@ -518,7 +518,10 @@ fn recover(s: &mut AppState) {
             // Still being recorded: the agent logs it when it stops.
             continue;
         }
-        if let Some(r) = missing.iter_mut().find(|r| r.take == Some(f.name.take)) {
+        if let Some(r) = missing
+            .iter_mut()
+            .find(|r| same_pass(r, &f.name.track, f.name.take, born))
+        {
             r.files.push(file_name);
             continue;
         }
@@ -544,6 +547,19 @@ fn recover(s: &mut AppState) {
     }
     // Takes undone while the app was not running.
     mark_deleted(s);
+}
+
+/// A file of the recovered entry `r`: the channel files of one pass (`Vla.02_07.L`,
+/// `Vla.02_07.R`) share the playlist, the number and their birth (within a second). The
+/// same number on another playlist is another take.
+fn same_pass(r: &TakeRecord, track: &str, take: u32, born: Option<i64>) -> bool {
+    let first_track = r
+        .files
+        .first()
+        .and_then(|f| watcher::name::parse(f).take().map(|n| n.track.clone()));
+    r.take == Some(take)
+        && first_track.as_deref() == Some(track)
+        && born.is_some_and(|b| (b - r.recorded_at).abs() <= 1000)
 }
 
 fn agent_ms(t: std::time::SystemTime) -> i64 {
@@ -1080,6 +1096,23 @@ mod tests {
         assert!(!takes[1].recovered);
         assert_eq!(takes[1].record.recorded_at, 60_000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovery_groups_channel_files_of_one_pass_only() {
+        let mut r = logged(0, 7, 0, 1).record;
+        r.files = vec!["Vla.02_07.L.wav".into()];
+        r.recorded_at = 10_000;
+        assert!(
+            same_pass(&r, "Vla.02", 7, Some(10_020)),
+            ".R of the same pass"
+        );
+        assert!(!same_pass(&r, "Vla.01", 7, Some(10_020)), "other playlist");
+        assert!(
+            !same_pass(&r, "Vla.02", 7, Some(40_000)),
+            "later pass, same name"
+        );
+        assert!(!same_pass(&r, "Vla.02", 8, Some(10_020)));
     }
 
     #[test]
