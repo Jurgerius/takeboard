@@ -334,14 +334,18 @@ fn punch_in_outside_quick_punch_is_a_new_take() {
 }
 
 #[test]
-fn deleted_file_never_lowers_the_number() {
+fn undo_removes_the_newest_file_and_the_number_goes_back() {
+    // Undo after recording deletes the file; Pro Tools names the next take `_15` again.
     let mut s = Sim::new(&["Decca_14.wav", "Decca_15.wav"], &["Decca"], &["Decca"]);
     s.core.file_removed("Decca_15.wav");
     let d = s.shown();
-    assert_eq!((d.take, d.next), (Some(15), Some(16)));
+    assert_eq!((d.take, d.next), (Some(14), Some(15)));
     s.run_to(1000);
-    let r = s.take(&["Decca_16.wav"], 2000);
-    assert_eq!(r.take, Some(16));
+    let r = s.take(&["Decca_15.wav"], 2000);
+    assert_eq!(r.take, Some(15));
+    // An older file going away changes nothing.
+    s.core.file_removed("Decca_14.wav");
+    assert_eq!(s.shown().next, Some(16));
 }
 
 #[test]
@@ -352,6 +356,59 @@ fn playlist_belongs_to_its_track() {
     assert_eq!(r.take, Some(14));
     assert!(!r.fallback);
     assert_eq!(s.shown().next, Some(15));
+}
+
+#[test]
+fn new_playlist_renames_the_track_and_it_stays_the_reference() {
+    // Pro Tools names the track after its playlist: `Decca` becomes `Decca.01`.
+    let mut s = Sim::new(&["Decca_12.wav"], &["Decca", "Vla"], &["Decca", "Vla"]);
+    s.run_to(1000);
+    s.core.tracks(
+        vec!["Decca.01".into(), "Vla".into()],
+        vec!["Decca.01".into(), "Vla".into()],
+    );
+    assert_eq!(s.core.reference(), Some("Decca"));
+    s.poll();
+    let shown = s.shown();
+    assert_eq!(
+        (shown.take, shown.next),
+        (Some(12), Some(13)),
+        "old playlist counts"
+    );
+    assert!(shown.warnings.is_empty(), "{:?}", shown.warnings);
+    let r = s.take(&["Decca.01_13.wav"], 2000);
+    assert_eq!((r.take, r.fallback, r.no_file), (Some(13), false, false));
+    // Back to the first playlist: still the same track.
+    s.core
+        .tracks(vec!["Decca".into(), "Vla".into()], vec!["Decca".into()]);
+    s.poll();
+    assert_eq!(s.shown().next, Some(14));
+}
+
+#[test]
+fn playlist_lanes_are_one_track() {
+    // Playlist lanes shown: PTSL lists the playlists as unarmed tracks next to the track.
+    let mut s = Sim::new(
+        &["Vla.01_01.wav", "Vla.04_04.wav"],
+        &["Vla.05", "Vla", "Vla.01", "Vla.04"],
+        &["Vla.05"],
+    );
+    s.core.set_reference(Some("Vla".into()));
+    s.run_to(1000);
+    let shown = s.shown();
+    assert!(shown.warnings.is_empty(), "{:?}", shown.warnings);
+    assert_eq!(shown.next, Some(5));
+    let r = s.take(&["Vla.05_05.wav"], 2000);
+    assert_eq!((r.take, r.fallback, r.no_file), (Some(5), false, false));
+    assert!(r.mismatch.is_empty());
+    // Choosing a lane by its playlist name is the same track.
+    s.core.set_reference(Some("Vla.03".into()));
+    assert_eq!(s.core.reference(), Some("Vla"));
+    assert_eq!(
+        tb_core::playlist_family("Mic.1"),
+        "Mic.1",
+        "one digit is a name"
+    );
 }
 
 #[test]

@@ -32,6 +32,8 @@ Při nejasnosti platí bible. Když se s ní kód rozchází, řekni to a nic ne
 3. **`proto/PTSL.proto` je důvěrný soubor Avid SDK.** Nikdy ho necommituj (je v `.gitignore`),
    nekopíruj jeho obsah do jiných souborů, issue ani dokumentace a nepublikuj ho. Repozitář je soukromý.
 4. **Číslo záběru = přípona nejnovějšího souboru na referenční stopě.** Markery appka nečte ani nevkládá.
+   Jediná výjimka: zvukař může nastavit číslo příštího záběru (posun pro celou session). Číslo ze
+   jména souboru se pak ukazuje a loguje vedle („file 49“) a nikdy se neztratí.
 
 ## PTSL v kostce
 

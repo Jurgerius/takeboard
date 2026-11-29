@@ -54,12 +54,17 @@ function tick() {
   if (d.status !== "ok") {
     sub.textContent = "";
   } else if (document.body.classList.contains("playing")) {
-    sub.textContent = "Playing";
+    sub.textContent = `Playing${file(current.cursor.file_take)}`;
   } else if (d.rec) {
-    sub.textContent = `REC ${elapsed(d.rec_since)}${d.provisional ? " · provisional" : ""}`;
+    sub.textContent = `REC ${elapsed(d.rec_since)}${d.provisional ? " · provisional" : ""}${file(d.file_take)}`;
   } else {
-    sub.textContent = d.next != null ? `Next: ${d.next}` : "";
+    sub.textContent = d.next != null ? `Next: ${d.next}${file(d.file_next)}` : "";
   }
+}
+
+// The number in Pro Tools' file name when a take offset is used.
+function file(n) {
+  return n != null ? ` · file ${n}` : "";
 }
 
 setInterval(tick, 250);

@@ -13,7 +13,7 @@ use watcher::timecode::TcRate;
 use crate::{Ms, TakeRecord};
 
 /// Version of the schema below; [`TakeLog::open_at`] migrates older files.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogError {
@@ -54,6 +54,25 @@ pub struct LoggedTake {
     /// TC at the time of logging, as text (session TC rate).
     pub tc_start: Option<String>,
     pub tc_end: Option<String>,
+    /// Added to the file's take number for the board (see [`with_offset`]); 0 = none.
+    pub offset: i64,
+    /// Its files on the reference track are gone (Undo after recording, or deleted).
+    pub deleted: bool,
+}
+
+impl LoggedTake {
+    /// The number on the board and in exports: the file's number plus the offset.
+    pub fn board_take(&self) -> Option<u32> {
+        self.record.take.and_then(|t| with_offset(t, self.offset))
+    }
+}
+
+/// A file take number moved by the session's offset ("count on from 100" while Pro Tools
+/// keeps naming files `_49`). `None` when the result would be below 1.
+pub fn with_offset(take: u32, offset: i64) -> Option<u32> {
+    u32::try_from(i64::from(take) + offset)
+        .ok()
+        .filter(|n| *n >= 1)
 }
 
 /// Setting keys stored with the session.
@@ -65,6 +84,8 @@ pub mod keys {
     pub const PROJECT: &str = "project_name";
     /// When this log file was created (ms): restart recovery only looks at newer files.
     pub const CREATED_AT: &str = "created_at";
+    /// Offset added to file take numbers on the board (integer, may be negative).
+    pub const TAKE_OFFSET: &str = "take_offset";
 }
 
 pub struct TakeLog {
@@ -155,9 +176,9 @@ impl TakeLog {
         self.conn.execute(
             "INSERT INTO takes (take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate,
                  frames, rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
-                 work, movement, bars, hidden, recovered)
+                 work, movement, bars, hidden, recovered, take_offset, deleted)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19)",
+                 ?18, ?19, ?20, ?21)",
             params![
                 r.take,
                 r.ref_track,
@@ -178,6 +199,8 @@ impl TakeLog {
                 t.label.bars,
                 t.hidden,
                 t.recovered,
+                t.offset,
+                t.deleted,
             ],
         )?;
         Ok(())
@@ -270,14 +293,32 @@ impl TakeLog {
                  COMMIT;",
             )?;
         }
+        if version < 2 {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE takes ADD COLUMN take_offset INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 2;
+                 COMMIT;",
+            )?;
+        }
+        if version < 3 {
+            self.conn.execute_batch(
+                "BEGIN;
+                 ALTER TABLE takes ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+                 PRAGMA user_version = 3;
+                 COMMIT;",
+            )?;
+        }
         Ok(())
     }
 
-    /// Adds a finalized take with the label that was current when it was recorded.
+    /// Adds a finalized take with the label and take offset that were current when it was
+    /// recorded.
     pub fn add(
         &mut self,
         record: &TakeRecord,
         label: &Label,
+        offset: i64,
         tc_rate: TcRate,
         recovered: bool,
     ) -> Result<i64> {
@@ -289,8 +330,9 @@ impl TakeLog {
         self.conn.execute(
             "INSERT INTO takes (take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate,
                  frames, rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
-                 work, movement, bars, recovered)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                 work, movement, bars, recovered, take_offset)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19)",
             params![
                 record.take,
                 record.ref_track,
@@ -310,6 +352,7 @@ impl TakeLog {
                 label.movement,
                 label.bars,
                 recovered,
+                offset,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -320,6 +363,16 @@ impl TakeLog {
         self.conn.execute(
             "UPDATE takes SET work = ?2, movement = ?3, bars = ?4 WHERE id = ?1",
             params![id, label.work, label.movement, label.bars],
+        )?;
+        Ok(())
+    }
+
+    /// The take's files are gone (Undo after recording): flagged and hidden from exports.
+    /// The row stays, so the log still shows that the take happened.
+    pub fn set_deleted(&mut self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE takes SET deleted = 1, hidden = 1 WHERE id = ?1",
+            params![id],
         )?;
         Ok(())
     }
@@ -381,6 +434,18 @@ impl TakeLog {
         })
     }
 
+    /// Offset for the next takes (0 when never set).
+    pub fn take_offset(&self) -> Result<i64> {
+        Ok(self
+            .setting(keys::TAKE_OFFSET)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
+    pub fn set_take_offset(&mut self, offset: i64) -> Result<()> {
+        self.set_setting(keys::TAKE_OFFSET, &offset.to_string())
+    }
+
     pub fn set_current_label(&mut self, label: &Label) -> Result<()> {
         self.set_setting(keys::WORK, &label.work)?;
         self.set_setting(keys::MOVEMENT, &label.movement)?;
@@ -392,7 +457,7 @@ fn read_takes(conn: &Connection) -> Result<Vec<LoggedTake>> {
     let mut stmt = conn.prepare(
         "SELECT id, take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate, frames,
                 rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
-                work, movement, bars, hidden, recovered
+                work, movement, bars, hidden, recovered, take_offset, deleted
          FROM takes ORDER BY id",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -424,6 +489,8 @@ fn read_takes(conn: &Connection) -> Result<Vec<LoggedTake>> {
             },
             hidden: r.get(18)?,
             recovered: r.get(19)?,
+            offset: r.get(20)?,
+            deleted: r.get(21)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -479,10 +546,11 @@ mod tests {
             let mut log = TakeLog::open(&dir, &dir.join("cache"), "x").unwrap();
             assert!(log.in_session_folder());
             let id = log
-                .add(&record(9), &label, TcRate::integer(25), false)
+                .add(&record(9), &label, 0, TcRate::integer(25), false)
                 .unwrap();
-            log.add(&record(10), &label, TcRate::integer(25), false)
+            log.add(&record(10), &label, 90, TcRate::integer(25), false)
                 .unwrap();
+            log.set_take_offset(90).unwrap();
             log.set_hidden(id, true).unwrap();
             log.set_label(
                 id,
@@ -499,6 +567,11 @@ mod tests {
         let takes = log.takes().unwrap();
         assert_eq!(takes.len(), 2);
         assert_eq!(takes[0].record.take, Some(9));
+        assert_eq!(takes[0].board_take(), Some(9));
+        assert_eq!(takes[1].record.take, Some(10), "the file number stays");
+        assert_eq!(takes[1].board_take(), Some(100));
+        assert_eq!(log.take_offset().unwrap(), 90);
+        assert!(!takes[1].deleted);
         assert!(takes[0].hidden);
         assert_eq!(takes[0].label.bars, "45–81");
         assert_eq!(takes[0].tc_start.as_deref(), Some("00:01:06:12"));
@@ -539,7 +612,7 @@ mod tests {
             let mut log = TakeLog::open(&dir, &cache, "s").unwrap();
             assert!(!log.in_session_folder());
             let id = log
-                .add(&record(9), &Label::default(), TcRate::integer(25), false)
+                .add(&record(9), &Label::default(), 0, TcRate::integer(25), false)
                 .unwrap();
             log.set_hidden(id, true).unwrap();
             log.set_setting(keys::REFERENCE, "Decca").unwrap();
@@ -560,8 +633,14 @@ mod tests {
             "cache renamed after the merge"
         );
         // Merging the same takes again adds nothing.
-        log.add(&record(10), &Label::default(), TcRate::integer(25), false)
-            .unwrap();
+        log.add(
+            &record(10),
+            &Label::default(),
+            0,
+            TcRate::integer(25),
+            false,
+        )
+        .unwrap();
         assert_eq!(log.merge_from(&cache.join("s.sqlite.merged")).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -577,6 +656,46 @@ mod tests {
         drop(first);
         assert!(TakeLog::open(&dir, &dir.join("cache"), "x").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_1_log_gets_the_new_columns() {
+        let dir = temp("v1");
+        let path = dir.join("takes.sqlite");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE takes (id INTEGER PRIMARY KEY, take INTEGER, ref_track TEXT,
+                     tc_start TEXT, tc_end TEXT, tc_start_samples INTEGER, sample_rate INTEGER,
+                     frames INTEGER, rec_ms INTEGER NOT NULL, punches INTEGER NOT NULL,
+                     recorded_at INTEGER NOT NULL, fallback INTEGER NOT NULL,
+                     no_file INTEGER NOT NULL, mismatch TEXT NOT NULL, files TEXT NOT NULL,
+                     work TEXT NOT NULL DEFAULT '', movement TEXT NOT NULL DEFAULT '',
+                     bars TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0,
+                     recovered INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO takes (take, rec_ms, punches, recorded_at, fallback, no_file,
+                     mismatch, files) VALUES (7, 0, 1, 0, 0, 0, '[]', '[]');
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let mut log = TakeLog::open_at(&path).unwrap();
+        let takes = log.takes().unwrap();
+        assert_eq!((takes[0].offset, takes[0].board_take()), (0, Some(7)));
+        assert!(!takes[0].deleted);
+        log.set_deleted(takes[0].id).unwrap();
+        let t = &log.takes().unwrap()[0];
+        assert!(t.deleted && t.hidden);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offset_never_gives_a_number_below_one() {
+        assert_eq!(with_offset(49, 51), Some(100));
+        assert_eq!(with_offset(49, -48), Some(1));
+        assert_eq!(with_offset(49, -49), None);
     }
 
     #[test]

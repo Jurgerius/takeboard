@@ -15,6 +15,13 @@
       <span class="muted">Reference track</span>
       <select id="reference" title="Track whose files give the take number"></select>
     </div>
+    <form class="group" id="next-form" autocomplete="off"
+          title="Count on from another number. Pro Tools keeps its own number in the file names; the log shows both.">
+      <span class="muted">Next take</span>
+      <input type="text" inputmode="numeric" id="next-take" class="next-take">
+      <button type="submit" id="next-set">Set</button>
+      <button type="button" id="next-reset" hidden>Use file numbers</button>
+    </form>
     <div class="group">
       <span class="status-pill" id="status">–</span>
       <span class="warn-text" id="warnings"></span>

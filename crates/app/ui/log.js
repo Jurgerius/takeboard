@@ -25,7 +25,10 @@ function render(state) {
   if (d.status === "ok") {
     pill.classList.add(d.rec ? "rec" : "ok");
     const n = d.take != null ? d.take : "–";
-    pill.textContent = d.rec ? `REC  Take ${n}${d.provisional ? "?" : ""}` : `Take ${n}  ·  Next ${d.next ?? "–"}`;
+    const file = (f) => (f != null ? ` (file ${f})` : "");
+    pill.textContent = d.rec
+      ? `REC  Take ${n}${d.provisional ? "?" : ""}${file(d.file_take)}`
+      : `Take ${n}${file(d.file_take)}  ·  Next ${d.next ?? "–"}${file(d.file_next)}`;
   } else {
     pill.textContent = d.status === "message" ? d.message : "Not verified";
   }
@@ -38,6 +41,17 @@ function render(state) {
   if (!typing) for (const f of fields) document.getElementById(f).value = state.label[f] || "";
   for (const f of fields) document.getElementById(f).disabled = !state.session;
   document.getElementById("apply").disabled = !state.session;
+
+  // Next take number: show the coming number unless the engineer is typing one.
+  const nextInput = document.getElementById("next-take");
+  if (document.activeElement !== nextInput) {
+    nextInput.value = d.status === "ok" && d.next != null ? d.next : "";
+  }
+  const canSet = !!state.session && d.status === "ok" && d.next != null;
+  nextInput.disabled = !canSet;
+  document.getElementById("next-set").disabled = !canSet;
+  document.getElementById("next-reset").hidden = !state.offset;
+  document.getElementById("next-reset").disabled = !state.session;
 
   const note = document.getElementById("note");
   note.hidden = !state.note;
@@ -63,7 +77,7 @@ function renderTakes(takes, cursorId) {
     if (t.hidden) tr.classList.add("hidden");
     if (t.id === cursorId) tr.classList.add("at-cursor");
     tr.append(
-      cell(t.take ?? "–", "num"),
+      takeCell(t),
       cell(t.tc_start ?? "–"),
       cell(t.tc_end ?? "–"),
       cell(t.duration != null ? `${t.duration.toFixed(1)} s` : "–"),
@@ -79,6 +93,18 @@ function renderTakes(takes, cursorId) {
     tr.append(hide, cell(t.notes.join(" · "), "notes"));
     body.append(tr);
   }
+}
+
+// Board number, with the file's own number when a take offset is used.
+function takeCell(t) {
+  const td = cell(t.take ?? "–", "num");
+  if (t.file_take != null) {
+    const f = document.createElement("span");
+    f.className = "file";
+    f.textContent = `file ${t.file_take}`;
+    td.append(f);
+  }
+  return td;
 }
 
 function cell(text, cls) {
@@ -116,6 +142,26 @@ document.getElementById("label-form").addEventListener("submit", (e) => {
   for (const f of fields) label[f] = document.getElementById(f).value;
   invoke("set_label", label);
   document.activeElement.blur();
+});
+
+document.getElementById("next-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = document.getElementById("next-take");
+  const n = Number(input.value.trim());
+  if (!Number.isInteger(n) || n < 1) {
+    input.select();
+    return;
+  }
+  try {
+    await invoke("set_next_take", { next: n });
+  } catch (err) {
+    console.warn(err);
+  }
+  input.blur();
+});
+
+document.getElementById("next-reset").addEventListener("click", () => {
+  invoke("set_next_take", { next: null });
 });
 
 document.getElementById("reference").addEventListener("change", (e) => {

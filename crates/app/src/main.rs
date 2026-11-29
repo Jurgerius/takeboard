@@ -14,7 +14,7 @@ use agent::{AgentEvent, Control, Options, PtslHost, TrackInfo};
 use ptsl::ClientConfig;
 use serde::Serialize;
 use tauri::{Emitter, Manager};
-use tb_core::log::{Label, LoggedTake, TakeLog, keys};
+use tb_core::log::{Label, LoggedTake, TakeLog, keys, with_offset};
 use tb_core::{Display, Status, TakeRecord};
 use tokio::sync::mpsc;
 use watcher::{TcRate, bwf, watch};
@@ -36,9 +36,12 @@ struct AppState {
     /// Edit cursor in samples (PTSL has no live playhead).
     cursor: Option<u64>,
     playing: bool,
-    /// Label of each take as it was when its REC started, keyed by REC start time: a label
-    /// typed for the next take during REC or the settle second must not land on this one.
-    rec_labels: Vec<(i64, Label)>,
+    /// Label and take offset of each take as they were when its REC started, keyed by REC
+    /// start time: what is set for the next take during REC or the settle second must not
+    /// land on this one.
+    rec_labels: Vec<(i64, Label, i64)>,
+    /// Added to file take numbers on the board ("count on from 100"); stored per session.
+    offset: i64,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -57,12 +60,17 @@ struct DisplayView {
     next: Option<u32>,
     rec_since: Option<i64>,
     warnings: Vec<&'static str>,
+    /// The number in the file name when the board number differs (take offset).
+    file_take: Option<u32>,
+    file_next: Option<u32>,
 }
 
 #[derive(Serialize, Clone)]
 struct TakeView {
     id: i64,
     take: Option<u32>,
+    /// The number in the file name when it differs from `take`.
+    file_take: Option<u32>,
     tc_start: Option<String>,
     tc_end: Option<String>,
     duration: Option<f64>,
@@ -92,6 +100,7 @@ struct TrackView {
 struct CursorView {
     id: i64,
     take: Option<u32>,
+    file_take: Option<u32>,
     label: String,
 }
 
@@ -111,6 +120,8 @@ struct StateView {
     /// the cursor stays at the play start.
     cursor: Option<CursorView>,
     playing: bool,
+    /// Current take offset (0 = numbers as in the file names).
+    offset: i64,
 }
 
 fn display_view(d: Option<&Display>) -> DisplayView {
@@ -125,6 +136,8 @@ fn display_view(d: Option<&Display>) -> DisplayView {
             next: None,
             rec_since: None,
             warnings: Vec::new(),
+            file_take: None,
+            file_next: None,
         };
     };
     let (status, message) = match d.status {
@@ -144,6 +157,8 @@ fn display_view(d: Option<&Display>) -> DisplayView {
             next: s.next,
             rec_since: s.rec_since,
             warnings: s.warnings.iter().map(|w| w.text()).collect(),
+            file_take: None,
+            file_next: None,
         },
         None => DisplayView {
             status,
@@ -153,9 +168,37 @@ fn display_view(d: Option<&Display>) -> DisplayView {
     }
 }
 
+/// Board number and, when it differs, the file number.
+fn board(file: Option<u32>, offset: i64) -> (Option<u32>, Option<u32>) {
+    match file {
+        Some(f) if offset != 0 => (with_offset(f, offset), Some(f)),
+        f => (f, None),
+    }
+}
+
+/// Moves the shown numbers by the take offset. The take being recorded keeps the offset from
+/// its REC start; the last take between takes keeps the offset it was logged with; "Next"
+/// uses the current one.
+fn apply_offset(v: &mut DisplayView, s: &AppState, logged: &[LoggedTake]) {
+    let take_offset = if v.rec {
+        v.rec_since
+            .and_then(|since| s.rec_labels.iter().find(|(t, ..)| *t == since))
+            .map_or(s.offset, |(_, _, o)| *o)
+    } else {
+        v.take
+            .and_then(|n| logged.iter().rev().find(|t| t.record.take == Some(n)))
+            .map_or(s.offset, |t| t.offset)
+    };
+    (v.take, v.file_take) = board(v.take, take_offset);
+    (v.next, v.file_next) = board(v.next, s.offset);
+}
+
 fn take_view(t: &LoggedTake) -> TakeView {
     let r = &t.record;
     let mut notes = Vec::new();
+    if t.deleted {
+        notes.push("file deleted (undo?)".to_string());
+    }
     if t.recovered {
         notes.push("recovered after restart".to_string());
     }
@@ -172,9 +215,11 @@ fn take_view(t: &LoggedTake) -> TakeView {
         let m: Vec<String> = r.mismatch.iter().map(|(t, n)| format!("{t} {n}")).collect();
         notes.push(format!("other numbers: {}", m.join(", ")));
     }
+    let (take, file_take) = board(r.take, t.offset);
     TakeView {
         id: t.id,
-        take: r.take,
+        take,
+        file_take,
         tc_start: t.tc_start.clone(),
         tc_end: t.tc_end.clone(),
         duration: r.duration_secs(),
@@ -196,6 +241,23 @@ fn take_at(takes: &[LoggedTake], pos: u64) -> Option<&LoggedTake> {
     })
 }
 
+/// One entry per track: its playlists (`Vla`, `Vla.01`, … also listed as lanes) are one
+/// track, armed when any of them is.
+fn track_views(tracks: &[TrackInfo]) -> Vec<TrackView> {
+    let mut out: Vec<TrackView> = Vec::new();
+    for t in tracks {
+        let name = tb_core::playlist_family(&t.name);
+        match out.iter_mut().find(|v| v.name == name) {
+            Some(v) => v.armed |= t.armed,
+            None => out.push(TrackView {
+                name: name.to_string(),
+                armed: t.armed,
+            }),
+        }
+    }
+    out
+}
+
 fn state_view(s: &AppState) -> StateView {
     let logged = s
         .log
@@ -207,7 +269,8 @@ fn state_view(s: &AppState) -> StateView {
         .and_then(|p| take_at(&logged, p))
         .map(|t| CursorView {
             id: t.id,
-            take: t.record.take,
+            take: board(t.record.take, t.offset).0,
+            file_take: board(t.record.take, t.offset).1,
             label: [&t.label.work, &t.label.movement, &t.label.bars]
                 .iter()
                 .filter(|x| !x.trim().is_empty())
@@ -215,6 +278,8 @@ fn state_view(s: &AppState) -> StateView {
                 .collect::<Vec<_>>()
                 .join(" · "),
         });
+    let mut display = display_view(s.display.as_ref());
+    apply_offset(&mut display, s, &logged);
     StateView {
         session: s
             .audio_dir
@@ -224,14 +289,7 @@ fn state_view(s: &AppState) -> StateView {
             .map(|n| n.to_string_lossy().into_owned()),
         log_path: s.log.as_ref().map(|l| l.path().display().to_string()),
         log_in_session: s.log.as_ref().is_some_and(TakeLog::in_session_folder),
-        tracks: s
-            .tracks
-            .iter()
-            .map(|t| TrackView {
-                name: t.name.clone(),
-                armed: t.armed,
-            })
-            .collect(),
+        tracks: track_views(&s.tracks),
         reference: s.reference.clone(),
         label: LabelView {
             work: s.label.work.clone(),
@@ -239,11 +297,12 @@ fn state_view(s: &AppState) -> StateView {
             bars: s.label.bars.clone(),
         },
         takes: logged.iter().rev().map(take_view).collect(),
-        display: display_view(s.display.as_ref()),
+        display,
         on_top: s.on_top,
         note: s.note.clone(),
         cursor,
         playing: s.playing,
+        offset: s.offset,
     }
 }
 
@@ -268,6 +327,7 @@ fn on_session(s: &mut AppState, opened: Option<(PathBuf, TcRate)>) {
     s.tracks.clear();
     s.recovered_for = None;
     s.note = None;
+    s.offset = 0;
     let Some((audio_dir, tc_rate)) = opened else {
         return;
     };
@@ -282,6 +342,7 @@ fn on_session(s: &mut AppState, opened: Option<(PathBuf, TcRate)>) {
                 ));
             }
             s.label = log.current_label().unwrap_or_default();
+            s.offset = log.take_offset().unwrap_or(0);
             if let Ok(Some(r)) = log.setting(keys::REFERENCE) {
                 let _ = s.controls.send(Control::SetReference(r));
             }
@@ -292,30 +353,73 @@ fn on_session(s: &mut AppState, opened: Option<(PathBuf, TcRate)>) {
     s.audio_dir = Some(audio_dir);
 }
 
-/// Remembers the label when a REC (punch-in) starts.
+/// Remembers the label and take offset when a REC (punch-in) starts.
 fn on_display(s: &mut AppState, d: Display) {
     if let Some(since) = d.shown.as_ref().filter(|x| x.rec).and_then(|x| x.rec_since)
-        && !s.rec_labels.iter().any(|(t, _)| *t == since)
+        && !s.rec_labels.iter().any(|(t, ..)| *t == since)
     {
-        s.rec_labels.push((since, s.label.clone()));
+        s.rec_labels.push((since, s.label.clone(), s.offset));
     }
     s.display = Some(d);
 }
 
 fn on_take(s: &mut AppState, record: &TakeRecord, tc_rate: TcRate) {
-    // The label from when this take started; the current one only if REC was never seen.
-    let label = s
+    // Label and offset from when this take started; the current ones only if REC was never
+    // seen.
+    let (label, offset) = s
         .rec_labels
         .iter()
-        .find(|(t, _)| *t == record.recorded_at)
-        .map(|(_, l)| l.clone())
-        .unwrap_or_else(|| s.label.clone());
-    s.rec_labels.retain(|(t, _)| *t > record.recorded_at);
+        .find(|(t, ..)| *t == record.recorded_at)
+        .map(|(_, l, o)| (l.clone(), *o))
+        .unwrap_or_else(|| (s.label.clone(), s.offset));
+    s.rec_labels.retain(|(t, ..)| *t > record.recorded_at);
     if let Some(log) = s.log.as_mut()
-        && let Err(e) = log.add(record, &label, tc_rate, false)
+        && let Err(e) = log.add(record, &label, offset, tc_rate, false)
     {
         s.note = Some(format!("Cannot write the take log: {e}"));
     }
+    mark_deleted(s);
+}
+
+/// Flags logged takes whose files on the reference track are all gone. Undo after
+/// recording deletes the file, and Pro Tools then gives the next take the same name, so a
+/// file born after the take ended is not that take's file.
+fn mark_deleted(s: &mut AppState) {
+    let (Some(dir), Some(log)) = (s.audio_dir.clone(), s.log.as_mut()) else {
+        return;
+    };
+    let Ok(takes) = log.takes() else { return };
+    for t in takes.iter().filter(|t| !t.deleted) {
+        if undone(t, &dir) {
+            let _ = log.set_deleted(t.id);
+        }
+    }
+}
+
+fn undone(t: &LoggedTake, dir: &Path) -> bool {
+    let r = &t.record;
+    let Some(reference) = r.ref_track.as_deref() else {
+        return false;
+    };
+    let family = tb_core::playlist_family(reference);
+    let on_ref: Vec<&String> = r
+        .files
+        .iter()
+        .filter(|f| {
+            watcher::name::parse(f)
+                .take()
+                .is_some_and(|n| tb_core::playlist_family(&n.track) == family)
+        })
+        .collect();
+    let ended = r.recorded_at + r.rec_ms;
+    !on_ref.is_empty()
+        && on_ref.iter().all(|f| {
+            match std::fs::metadata(dir.join(f.as_str())) {
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                // Same name, newer file: a later take after an Undo.
+                Ok(m) => m.created().is_ok_and(|c| agent_ms(c) > ended + 1000),
+            }
+        })
 }
 
 fn on_reference(s: &mut AppState, reference: Option<String>) {
@@ -341,6 +445,7 @@ fn recover(s: &mut AppState) {
     }
     s.recovered_for = Some(key);
     let label = s.label.clone();
+    let offset = s.offset;
     let tc_rate = s.tc_rate;
     let Some(log) = s.log.as_mut() else {
         return;
@@ -354,11 +459,9 @@ fn recover(s: &mut AppState) {
     // One entry per take number (non-interleaved .L/.R files are one take).
     let mut missing: Vec<TakeRecord> = Vec::new();
     for f in files {
-        let on_ref = f.name.track == reference
-            || f.name
-                .track
-                .strip_prefix(&format!("{reference}."))
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        // All playlists of the reference track (`Vla`, `Vla.01`, …).
+        let on_ref =
+            tb_core::playlist_family(&f.name.track) == tb_core::playlist_family(&reference);
         let file_name = f
             .path
             .file_name()
@@ -395,8 +498,10 @@ fn recover(s: &mut AppState) {
     }
     missing.sort_by_key(|r| r.recorded_at);
     for record in missing {
-        let _ = log.add(&record, &label, tc_rate, true);
+        let _ = log.add(&record, &label, offset, tc_rate, true);
     }
+    // Takes undone while the app was not running.
+    mark_deleted(s);
 }
 
 fn agent_ms(t: std::time::SystemTime) -> i64 {
@@ -413,6 +518,7 @@ fn on_agent_event(app: &tauri::AppHandle, shared: &Shared, ev: AgentEvent) {
         AgentEvent::Tracks(t) => s.tracks = t,
         AgentEvent::Reference(r) => on_reference(&mut s, r),
         AgentEvent::Note(n) => tracing::info!("{n}"),
+        AgentEvent::FileRemoved(_) => mark_deleted(&mut s),
         AgentEvent::Playing(p) => s.playing = p,
         AgentEvent::Cursor(p) => {
             if s.cursor == p {
@@ -477,6 +583,39 @@ fn set_label(
             None => Ok(()),
         }
     })
+}
+
+/// The engineer decides to count on from another number: the next take is shown (and
+/// logged) as `next` while Pro Tools keeps naming the files with its own number. `None`
+/// goes back to the file numbers. The file number stays in the log next to it.
+fn set_next(s: &mut AppState, next: Option<u32>) -> Result<(), String> {
+    let offset = match next {
+        None => 0,
+        Some(0) => return Err("take numbers start at 1".into()),
+        Some(n) => {
+            let file_next = s
+                .display
+                .as_ref()
+                .filter(|d| d.status == Status::Ok)
+                .and_then(|d| d.shown.as_ref())
+                .and_then(|x| x.next)
+                .ok_or("the next take number is not known yet")?;
+            i64::from(n) - i64::from(file_next)
+        }
+    };
+    let log = s.log.as_mut().ok_or("no session")?;
+    log.set_take_offset(offset).map_err(|e| e.to_string())?;
+    s.offset = offset;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_next_take(
+    app: tauri::AppHandle,
+    shared: tauri::State<'_, Shared>,
+    next: Option<u32>,
+) -> Result<(), String> {
+    with_state(&app, &shared, |s| set_next(s, next))
 }
 
 /// Corrects the label of a take in the log.
@@ -555,6 +694,7 @@ fn main() {
             set_label,
             edit_take,
             set_hidden,
+            set_next_take,
             set_on_top,
             show_take_window
         ])
@@ -580,6 +720,7 @@ fn main() {
                 cursor: None,
                 playing: false,
                 rec_labels: Vec::new(),
+                offset: 0,
             }));
             app.manage(shared.clone());
 
@@ -656,6 +797,8 @@ mod tests {
             recovered: false,
             tc_start: None,
             tc_end: None,
+            offset: 0,
+            deleted: false,
         }
     }
 
@@ -677,6 +820,7 @@ mod tests {
             cursor: None,
             playing: false,
             rec_labels: Vec::new(),
+            offset: 0,
         }
     }
 
@@ -705,13 +849,109 @@ mod tests {
         let label = s
             .rec_labels
             .iter()
-            .find(|(t, _)| *t == 1000)
-            .map(|(_, l)| l.work.clone());
+            .find(|(t, ..)| *t == 1000)
+            .map(|(_, l, _)| l.work.clone());
         assert_eq!(label.as_deref(), Some("Dvořák 9"));
         let mut r = logged(0, 9, 0, 1).record;
         r.recorded_at = 1000;
         on_take(&mut s, &r, TcRate::integer(25));
         assert!(s.rec_labels.is_empty(), "snapshot used up");
+    }
+
+    fn between_takes(take: u32, next: u32) -> Display {
+        Display {
+            status: Status::Ok,
+            shown: Some(tb_core::Shown {
+                rec: false,
+                take: Some(take),
+                provisional: false,
+                fallback: false,
+                next: Some(next),
+                rec_since: None,
+                warnings: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn next_take_offset() {
+        let mut s = state();
+        s.display = Some(between_takes(48, 49));
+        // No session: nothing to store it in.
+        assert!(set_next(&mut s, Some(100)).is_err());
+        let dir = std::env::temp_dir().join(format!("tb-offset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        s.log = Some(TakeLog::open(&dir, &dir.join("cache"), "x").unwrap());
+        assert!(set_next(&mut s, Some(0)).is_err());
+        set_next(&mut s, Some(100)).unwrap();
+        assert_eq!(s.offset, 51);
+
+        // Between takes the last take keeps its own number, "Next" moves.
+        let mut last = logged(1, 48, 0, 1);
+        last.record.recorded_at = 500;
+        let mut v = display_view(s.display.as_ref());
+        apply_offset(&mut v, &s, std::slice::from_ref(&last));
+        assert_eq!((v.take, v.file_take), (Some(48), None));
+        assert_eq!((v.next, v.file_next), (Some(100), Some(49)));
+
+        // REC: the take shows 100 (file 49) and is logged with the offset from its start,
+        // even if the next number is changed during REC.
+        let mut rec = rec_display(1000);
+        rec.shown.as_mut().unwrap().take = Some(49);
+        on_display(&mut s, rec);
+        s.offset = 0;
+        let mut v = display_view(s.display.as_ref());
+        apply_offset(&mut v, &s, &[]);
+        assert_eq!((v.take, v.file_take), (Some(100), Some(49)));
+        let mut r = logged(0, 49, 0, 1).record;
+        r.recorded_at = 1000;
+        on_take(&mut s, &r, TcRate::integer(25));
+        let t = s.log.as_ref().unwrap().takes().unwrap().pop().unwrap();
+        assert_eq!((t.record.take, t.board_take()), (Some(49), Some(100)));
+        let v = take_view(&t);
+        assert_eq!((v.take, v.file_take), (Some(100), Some(49)));
+
+        // Unverified state: still no number (rule 1).
+        s.display = Some(Display {
+            status: Status::Dimmed,
+            shown: None,
+        });
+        let mut v = display_view(s.display.as_ref());
+        apply_offset(&mut v, &s, &[]);
+        assert_eq!((v.take, v.next), (None, None));
+        assert!(set_next(&mut s, Some(5)).is_err(), "next number unknown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undone_take_is_one_whose_reference_file_is_gone_or_newer() {
+        let dir = std::env::temp_dir().join(format!("tb-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = agent_ms(std::time::SystemTime::now());
+        let take = |files: &[&str], recorded_at: i64| {
+            let mut t = logged(1, 7, 0, 1);
+            t.record.ref_track = Some("Vla".into());
+            t.record.files = files.iter().map(|f| f.to_string()).collect();
+            t.record.recorded_at = recorded_at;
+            t.record.rec_ms = 2000;
+            t
+        };
+        std::fs::write(dir.join("Vla.06_07.wav"), b"x").unwrap();
+        // The file on disk is this take's (born during it).
+        assert!(!undone(&take(&["Vla.06_07.wav"], now - 500), &dir));
+        // The same name, born long after this take: Undo, then the next take.
+        assert!(undone(&take(&["Vla.06_07.wav"], now - 60_000), &dir));
+        // Gone from disk.
+        assert!(undone(&take(&["Vla.06_06.wav"], now), &dir));
+        // Only another track's file is gone: not undone.
+        assert!(!undone(
+            &take(&["Vla.06_07.wav", "Vc_03.wav"], now - 500),
+            &dir
+        ));
+        // No reference file at all (take without a file): nothing to judge.
+        assert!(!undone(&take(&["Vc_03.wav"], now), &dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

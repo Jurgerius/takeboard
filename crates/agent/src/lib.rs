@@ -70,6 +70,8 @@ pub enum AgentEvent {
     Playing(bool),
     /// Something worth a line in the terminal (folder watching, `GetMediaFileInfo` check).
     Note(String),
+    /// A take file was removed from Audio Files (e.g. Undo after recording).
+    FileRemoved(String),
 }
 
 enum Msg {
@@ -314,7 +316,11 @@ pub async fn run<H: Host>(
                         core.file_header(&name, h);
                     }
                 }
-                Some(Ok(FileEvent::Removed { path, .. })) => core.file_removed(&file_name(&path)),
+                Some(Ok(FileEvent::Removed { path, .. })) => {
+                    let name = file_name(&path);
+                    core.file_removed(&name);
+                    let _ = events.send(AgentEvent::FileRemoved(name));
+                }
                 Some(Ok(FileEvent::Modified { .. })) => {}
             },
 

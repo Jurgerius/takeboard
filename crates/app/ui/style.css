@@ -161,6 +161,9 @@ button {
 
 button:disabled { opacity: 0.4; }
 
+input.next-take { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+td.num .file { color: var(--muted); font-size: 11px; margin-left: 6px; }
+
 .status-pill {
   padding: 3px 10px;
   border-radius: 999px;

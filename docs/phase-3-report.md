@@ -16,9 +16,12 @@ Stav: **hotovo.** Test na Pro Tools 2025.06 proběhl 29. 11. 2026 v testovací s
 | 5. Testy | hotovo: log (4), automatická reference a číslo mezi záběry (scénáře), změna reference z appky (agent), záběr pod kurzorem |
 | Navíc: přehrávaný záběr | hotovo: při Play má Take window zelené pozadí a ukazuje číslo a štítek přehrávaného záběru |
 | Navíc: jeden zapisovatel logu | hotovo: zámek u souboru logu, druhá instance appky do logu nezapisuje |
+| Navíc: playlisty jako lanes | hotovo: všechny playlisty stopy (`Vla`, `Vla.01`…) jsou jedna stopa, i když je PTSL vrací jako samostatné stopy |
+| Navíc: záběr vrácený přes Undo | hotovo: řádek zůstane, dostane poznámku „file deleted (undo?)“ a skryje se z exportu |
+| Navíc: číslo příštího záběru (posun) | hotovo: „Next take“ v hlavním okně, posun se uloží k session a ke každému záběru |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (110 testů). Spuštění: `cargo run -p app` (binárka `takeboard`).
+jsou čisté (116 testů). Spuštění: `cargo run -p app` (binárka `takeboard`).
 
 ### Jak to funguje
 
@@ -41,12 +44,31 @@ jsou čisté (110 testů). Spuštění: `cargo run -p app` (binárka `takeboard`
 - **Jeden zapisovatel:** log drží zámek (`takes.lock`). Druhá spuštěná appka log neotevře a napíše
   „another TakeBoard is already logging this session“. Při testu běžely omylem dvě appky
   a záběry 47 a 48 se zapsaly dvakrát; to už nejde.
+- **Číslo příštího záběru (posun):** když se rozhodne točit od jiného čísla, zvukař v hlavním
+  okně napíše do „Next take“ třeba 100 a dá Set. Appka si uloží posun (100 − číslo příštího
+  souboru) k session. Displej i log pak ukazují 100, 101… a drobně „file 49“, protože Pro Tools
+  pojmenovává soubory dál svým číslem. Každý záběr má v logu uložené obě čísla (schéma logu
+  verze 2, starší log se sám doplní). Záběr si drží posun ze začátku REC, takže změna během REC
+  platí až pro další. „Use file numbers“ posun zruší. Juraj to chtěl (29. 11. 2026) místo
+  zákazu ručního čísla; bible i `CLAUDE.md` pravidlo 4 upravené (v bibli jako návrh).
+- **Playlisty:** Pro Tools pojmenuje stopu podle aktuálního playlistu (`Vla` → `Vla.05`), a když
+  jsou zapnuté playlist lanes, vrací `GetTrackList` každý playlist jako samostatnou nearmnutou
+  audio stopu (`Vla`, `Vla.01`…). TakeBoard bere jméno bez `.NN` (dvě a víc číslic) jako jednu
+  stopu: armnutou, když je armnutý kterýkoli playlist. Referenční stopa se ukládá bez `.NN`.
+  Jedna číslice (`Mic.1`) patří ke jménu.
+- **Undo po nahrání:** Pro Tools soubor smaže a další záběr dostane stejné jméno (v testu
+  `Vla.06_07` třikrát). Appka u záběru v logu pozná, že jeho soubor na referenční stopě zmizel
+  nebo že soubor se stejným jménem vznikl až po konci záběru. Řádek pak označí a skryje (schéma
+  logu verze 3). Kontroluje to po smazání souboru, po každém záběru a po otevření session.
+  Číslo se po zmizení nejnovějšího souboru vrátí na nejnovější soubor, který zbyl, takže
+  „Next“ sedí s tím, co Pro Tools po Undo použije (rozhodnutí Juraje 29. 11. 2026; dřív číslo
+  nikdy neklesalo).
 - Take window nikdy nebere fokus: vzniká s `focus: false` a appka nikde nevolá `set_focus`.
   Zavření okna ho jen skryje, zpět ho vrátí tlačítko v hlavním okně.
 
 ## Odchylky od zadání a bible
 
-1. **Automatická referenční stopa**, **číslo mezi záběry** a **přehrávaný záběr** jsou rozhodnutí
+1. **Automatická referenční stopa**, **číslo mezi záběry**, **přehrávaný záběr** a **posun čísla záběru** jsou rozhodnutí
    Juraje (29. 11. 2026); do bible zapsané jako návrhy.
 2. **Zkratka ⌘L funguje jen v okně TakeBoardu**, ne globálně. Globální zkratka (když je vpředu
    Pro Tools) by potřebovala plugin `tauri-plugin-global-shortcut` a kolidovala by se zkratkami
@@ -77,6 +99,9 @@ Nic se neinstalovalo do systému, Tauri CLI není potřeba.
 | 6. Take window | vždy navrchu, změna velikosti; Juraj spokojen |
 | Přehrávaný záběr | zelené pozadí a číslo přehrávaného záběru (Juraj: spokojen) |
 | Chyba nalezená testem | dvě běžící appky zapsaly záběry dvakrát → opraveno zámkem logu |
+| Playlist | s playlist lanes ukazoval „Reference track not armed“ a číslo z jiných stop → opraveno; záběry 6 a 7 na `Vla.06` správně |
+| Undo | záběr 7 třikrát v logu (dvakrát Undo) → vrácené záběry se označí a skryjí; ověřeno znovu: Undo záběru 7, další záběr znovu `_07`, první řádek označený a skrytý |
+| Posun čísla | Next take 100: záběr `Vla.08_08` v logu jako 100 (file 8), „Use file numbers“ posun zrušil |
 
 Pád appky během REC (zabití procesu) se zvlášť netestoval; obnova ze souborů je pokrytá kódem
 a záběr, který běží při startu, testy z fáze 2.
@@ -88,4 +113,9 @@ a záběr, který běží při startu, testy z fáze 2.
   `GetTimelineSelection` a TimeReference z BWF jsou ve stejné časové ose.
 - Globální zkratka pro štítek (viz odchylka 2).
 - Ikona appky je provizorní.
+- Po ručním Clear → Delete nejnovějšího souboru ukáže „Next“ o jedna méně, než jaké číslo dá
+  Pro Tools (ten smazané číslo znovu nepoužije, měření z fáze 1). Undo a Delete nejdou podle
+  souborů rozlišit. Při REC se číslo opraví podle nového souboru, který vzniká ještě před REC.
+- Při změně referenční stopy zůstává posun stejný; když má nová stopa jiná čísla, je potřeba ho
+  nastavit znovu.
 
