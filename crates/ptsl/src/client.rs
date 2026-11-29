@@ -260,6 +260,18 @@ impl Client {
         self.send_typed(Command::GET_RECORD_MODE, "").await
     }
 
+    /// Edit cursor / selection in samples. Hosts from 2025.06 take `location_type`, older
+    /// ones the now deprecated `time_scale`.
+    pub async fn timeline_selection(&self) -> Result<types::TimelineSelection> {
+        let body = if self.host_version >= Version::new(2025, 6, 0) {
+            json!({ "location_type": "TLType_Samples" })
+        } else {
+            json!({ "time_scale": "Samples" })
+        };
+        self.send_typed(Command::GET_TIMELINE_SELECTION, &body.to_string())
+            .await
+    }
+
     pub async fn session_name(&self) -> Result<types::SessionName> {
         self.send_typed(Command::GET_SESSION_NAME, "").await
     }

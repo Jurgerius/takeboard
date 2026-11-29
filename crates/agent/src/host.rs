@@ -50,6 +50,8 @@ pub trait Host: Clone + Send + Sync + 'static {
     fn session(&self) -> impl Future<Output = Result<Option<SessionInfo>, String>> + Send;
     fn tracks(&self) -> impl Future<Output = Result<Vec<TrackInfo>, String>> + Send;
     fn quick_punch(&self) -> impl Future<Output = Result<bool, String>> + Send;
+    /// Edit cursor (start of the timeline selection) in samples, `Ok(None)` if unknown.
+    fn cursor(&self) -> impl Future<Output = Result<Option<u64>, String>> + Send;
     /// `Ok(None)` when the host has no `GetMediaFileInfo` or does not know the file.
     fn media_info(
         &self,
@@ -156,6 +158,12 @@ impl Host for PtslHost {
     async fn session(&self) -> Result<Option<SessionInfo>, String> {
         let c = self.client().await?;
         let r = c.session_path().await;
+        if r.as_ref().is_err_and(ptsl::Error::is_no_open_session) {
+            // A valid answer: Pro Tools runs, no session is open.
+            let _ = self.track(Ok(())).await;
+            *self.inner.session.lock().await = None;
+            return Ok(None);
+        }
         let p = self.track(r).await?;
         let raw = p.session_path.path;
         let Some(path) = local_path(&raw) else {
@@ -194,6 +202,13 @@ impl Host for PtslHost {
         let c = self.client().await?;
         let r = c.record_mode().await;
         Ok(self.track(r).await?.is_quick_punch())
+    }
+
+    async fn cursor(&self) -> Result<Option<u64>, String> {
+        let c = self.client().await?;
+        // Not counted towards reconnects: the transport query decides those.
+        let s = c.timeline_selection().await.map_err(|e| e.to_string())?;
+        Ok(s.in_samples())
     }
 
     async fn media_info(&self, file_name: String) -> Result<Option<MediaInfo>, String> {

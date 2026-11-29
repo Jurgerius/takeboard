@@ -16,6 +16,8 @@
 //!   file appears before `Recording` is reported) and QuickPunch (the file appears at Play).
 //! - In QuickPunch several punch-ins in one Play pass are one take with one log entry.
 
+pub mod log;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use watcher::name::{self, ParsedName};
@@ -376,7 +378,16 @@ impl Core {
     }
 
     /// Track names in the session and which of them are record-enabled.
+    /// `all` is in session order. Without a reference track the first armed track becomes the
+    /// reference (the first track when none is armed); see [`Core::reference`].
     pub fn tracks(&mut self, all: Vec<String>, armed: Vec<String>) {
+        if self.reference.is_none() {
+            self.reference = all
+                .iter()
+                .find(|t| armed.contains(t))
+                .or(all.first())
+                .cloned();
+        }
         let all: BTreeSet<String> = all.into_iter().collect();
         let armed: BTreeSet<String> = armed.into_iter().collect();
         // A take that started before the first track list gets its snapshot now; later
@@ -571,13 +582,14 @@ impl Core {
             }
             open_or_none => {
                 // Between takes, or between punch-ins of a QuickPunch pass.
+                // The reference track's own number, also when it is not armed (decision of
+                // 29 Nov 2026); other tracks only when there is no usable reference at all.
                 let pass = open_or_none.or(self.finishing.last());
+                let missing = self.reference_missing();
                 let (take, fallback) = match pass.map(|r| self.take_of_run(r)) {
-                    Some((Some(t), fb)) => (Some(t), fb),
-                    _ => {
-                        let fb = self.reference_unusable(self.reference.as_deref());
-                        self.last_take(self.reference.as_deref(), fb)
-                    }
+                    Some((Some(t), false)) => (Some(t), false),
+                    Some((Some(t), true)) if missing => (Some(t), true),
+                    _ => self.last_take(self.reference.as_deref(), missing),
                 };
                 Shown {
                     rec,
@@ -649,6 +661,15 @@ impl Core {
             .as_ref()
             .map(|t| t.armed.iter().collect())
             .unwrap_or_default()
+    }
+
+    /// No reference track chosen, or it is not in the session.
+    fn reference_missing(&self) -> bool {
+        match (self.reference.as_deref(), &self.tracks) {
+            (None, _) => true,
+            (Some(r), Some(t)) => !t.all.contains(r),
+            (Some(_), None) => false,
+        }
     }
 
     /// The reference track cannot give the number (none chosen, missing, or not armed).

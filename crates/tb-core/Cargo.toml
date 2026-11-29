@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rusqlite.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 watcher.workspace = true
 
 [lints]

@@ -12,6 +12,8 @@ Při nejasnosti platí bible. Když se s ní kód rozchází, řekni to a nic ne
 - Pracuj po fázích. Aktuální fáze je popsaná v `docs/phase-<n>.md`.
 - Na konci fáze napiš `docs/phase-<n>-report.md`: co je hotové, co se naměřilo, co zůstává otevřené.
 - Kód, identifikátory, komentáře a texty v rozhraní jsou anglicky. Reporty a dokumentace česky.
+- Logo a ikona: `docs/brand.md`, soubory v `assets/brand/` (generuje `build_brand.py`). Používej je na všech
+  plochách (okna appky, webový displej, exporty), nevymýšlej jiné.
 - Mac first (macOS arm64 i x86_64). Windows zatím ne, ale v jádře nepoužívej nic jen pro Mac, pokud to jde jinak.
 - Každá fáze jde do `main` přes pull request. Review dělá Codex podle `AGENTS.md` a
   `docs/REVIEW_CHECKLIST.md` (Juraj ho spustí komentářem `@codex review`). Na každý nález Codexu

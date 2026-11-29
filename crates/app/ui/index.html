@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>TakeBoard</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="log">
+  <header>
+    <img class="brand" src="wordmark-dark.svg" alt="TakeBoard">
+    <div class="group">
+      <span class="title" id="session">No session</span>
+    </div>
+    <div class="group">
+      <span class="muted">Reference track</span>
+      <select id="reference" title="Track whose files give the take number"></select>
+    </div>
+    <div class="group">
+      <span class="status-pill" id="status">–</span>
+      <span class="warn-text" id="warnings"></span>
+    </div>
+  </header>
+
+  <form class="label-form" id="label-form" autocomplete="off">
+    <label>Work <input type="text" id="work" placeholder="Dvořák 9"></label>
+    <label>Movement <input type="text" id="movement" placeholder="II"></label>
+    <label class="bars">Bars <input type="text" id="bars" placeholder="45–80"></label>
+    <button type="submit" id="apply">Apply to next take</button>
+    <span class="muted" id="label-hint">⌘L jumps here · Tab next field · Enter applies</span>
+  </form>
+
+  <div class="note" id="note" hidden></div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Take</th>
+          <th>TC start</th>
+          <th>TC end</th>
+          <th>Length</th>
+          <th>Work</th>
+          <th>Movement</th>
+          <th>Bars</th>
+          <th title="Hidden takes are left out of exports">Hide</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody id="takes"></tbody>
+    </table>
+    <div class="empty" id="empty">No takes yet.</div>
+  </div>
+
+  <footer>
+    <label><input type="checkbox" id="on-top"> Take window always on top</label>
+    <button type="button" id="show-take">Show take window</button>
+    <span class="spacer"></span>
+    <span class="muted" id="log-path"></span>
+    <button type="button" disabled title="Phase 5">Export CSV</button>
+    <button type="button" disabled title="Phase 5">Export Excel</button>
+    <button type="button" disabled title="Phase 5">Export PDF</button>
+  </footer>
+
+  <script src="common.js"></script>
+  <script src="log.js"></script>
+</body>
+</html>

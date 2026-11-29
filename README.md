@@ -5,7 +5,7 @@
 - Zadání: [bible projektu](https://claude.ai/artifact/Vwd4U8wS8J1nPLSvJU1Y2r)
 - Pravidla pro Claude Code: `CLAUDE.md`
 - Pravidla pro Codex (review PR): `AGENTS.md`, `docs/REVIEW_CHECKLIST.md`
-- Aktuální fáze: `docs/phase-2.md`
+- Aktuální fáze: `docs/phase-3.md`
 
 ## Než začneš
 
@@ -37,3 +37,12 @@ cargo run -p agent --bin tb-agent -- --ref Decca   # číslo záběru, REC a log
 
 Vypisuje, co by ukázal displej (číslo, REC, zešednutí, varování), a po každém záběru jeho
 záznam (číslo, TC start a konec, délka, soubory). Ctrl+C vypíše log celého běhu.
+
+## TakeBoard appka (fáze 3)
+
+```
+cargo run -p app
+```
+
+Otevře plovoucí okno se záběrem a hlavní okno s logem. Log se ukládá do
+`<složka session>/TakeBoard/takes.sqlite`.

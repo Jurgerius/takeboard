@@ -60,6 +60,18 @@ impl Error {
             _ => false,
         }
     }
+
+    /// `true` when Pro Tools has no session open (`PT_NoOpenedSession`, seen on 2025.06 for
+    /// `GetSessionPath` and `GetSessionName`).
+    pub fn is_no_open_session(&self) -> bool {
+        match self {
+            Self::Command { errors, .. } => errors.iter().any(|e| {
+                e.command_error_type
+                    .is(pb::CommandErrorType::PtNoOpenedSession)
+            }),
+            _ => false,
+        }
+    }
 }
 
 /// One entry of `response_error_json`.
@@ -138,6 +150,22 @@ mod tests {
                 e[0].command_error_type
                     .is(pb::CommandErrorType::SdkVersionMismatch)
             );
+        }
+    }
+
+    #[test]
+    fn no_open_session_with_old_and_new_names() {
+        for t in ["PT_NoOpenedSession", "CEType_PT_NoOpenedSession"] {
+            let e = Error::Command {
+                command: "GetSessionPath".into(),
+                status: "TStatus_Failed".into(),
+                errors: parse_error_json(&format!(
+                    r#"{{"errors":[{{"command_error_type":"{t}","command_error_message":"There is no open session."}}]}}"#
+                )),
+                raw_error_json: String::new(),
+            };
+            assert!(e.is_no_open_session(), "{t}");
+            assert!(!e.is_version_mismatch());
         }
     }
 

@@ -1,0 +1,449 @@
+//! The take log of one Pro Tools session, in SQLite.
+//!
+//! The file lives in the session folder (`<session>/TakeBoard/takes.sqlite`), so the log
+//! travels and is backed up with the session (bible). When the session folder cannot be
+//! written, a copy in the app's data folder is used instead. Every change is written at once,
+//! so a crash loses nothing.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use watcher::timecode::TcRate;
+
+use crate::{Ms, TakeRecord};
+
+/// Version of the schema below; [`TakeLog::open_at`] migrates older files.
+const SCHEMA_VERSION: i32 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    #[error("take log: {0}")]
+    Sql(#[from] rusqlite::Error),
+    #[error("take log folder {path}: {source}")]
+    Folder {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("take log {0} was written by a newer TakeBoard")]
+    TooNew(PathBuf),
+    #[error("another TakeBoard is already logging this session ({0})")]
+    Busy(PathBuf),
+}
+
+pub type Result<T> = std::result::Result<T, LogError>;
+
+/// Work / movement / bars of a take (bible: label).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Label {
+    pub work: String,
+    pub movement: String,
+    pub bars: String,
+}
+
+/// One row of the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedTake {
+    pub id: i64,
+    pub record: TakeRecord,
+    pub label: Label,
+    /// Hidden from exports (the take number itself can never be edited, bible).
+    pub hidden: bool,
+    /// Added after a restart from a file whose take the app did not see recorded.
+    pub recovered: bool,
+    /// TC at the time of logging, as text (session TC rate).
+    pub tc_start: Option<String>,
+    pub tc_end: Option<String>,
+}
+
+/// Setting keys stored with the session.
+pub mod keys {
+    pub const REFERENCE: &str = "reference_track";
+    pub const WORK: &str = "label_work";
+    pub const MOVEMENT: &str = "label_movement";
+    pub const BARS: &str = "label_bars";
+    pub const PROJECT: &str = "project_name";
+}
+
+pub struct TakeLog {
+    conn: Connection,
+    path: PathBuf,
+    in_session: bool,
+    /// Held while the log is open: one writer per session (two TakeBoards would log every
+    /// take twice).
+    _lock: std::fs::File,
+}
+
+impl std::fmt::Debug for TakeLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TakeLog").field("path", &self.path).finish()
+    }
+}
+
+impl TakeLog {
+    /// Opens the log of the session whose folder is `session_dir`. Falls back to
+    /// `cache_dir/<cache_name>.sqlite` when the session folder cannot be written.
+    pub fn open(session_dir: &Path, cache_dir: &Path, cache_name: &str) -> Result<Self> {
+        let in_session = session_dir.join("TakeBoard").join("takes.sqlite");
+        match Self::open_at(&in_session) {
+            Ok(mut log) => {
+                log.in_session = true;
+                Ok(log)
+            }
+            Err(e @ LogError::Busy(_)) => Err(e),
+            Err(_) => Self::open_at(&cache_dir.join(format!("{cache_name}.sqlite"))),
+        }
+    }
+
+    /// Opens or creates the log file at `path` (and its folder).
+    pub fn open_at(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|source| LogError::Folder {
+                path: dir.to_path_buf(),
+                source,
+            })?;
+        }
+        let lock_path = path.with_extension("lock");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|source| LogError::Folder {
+                path: lock_path.clone(),
+                source,
+            })?;
+        if lock.try_lock().is_err() {
+            return Err(LogError::Busy(path.to_path_buf()));
+        }
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "FULL")?;
+        let mut log = Self {
+            conn,
+            path: path.to_path_buf(),
+            in_session: false,
+            _lock: lock,
+        };
+        log.migrate()?;
+        Ok(log)
+    }
+
+    /// Where the log is stored.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// `false` when the log had to go to the app's data folder.
+    pub fn in_session_folder(&self) -> bool {
+        self.in_session
+    }
+
+    fn migrate(&mut self) -> Result<()> {
+        let version: i32 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(LogError::TooNew(self.path.clone()));
+        }
+        if version < 1 {
+            self.conn.execute_batch(
+                "BEGIN;
+                 CREATE TABLE takes (
+                     id INTEGER PRIMARY KEY,
+                     take INTEGER,
+                     ref_track TEXT,
+                     tc_start TEXT,
+                     tc_end TEXT,
+                     tc_start_samples INTEGER,
+                     sample_rate INTEGER,
+                     frames INTEGER,
+                     rec_ms INTEGER NOT NULL,
+                     punches INTEGER NOT NULL,
+                     recorded_at INTEGER NOT NULL,
+                     fallback INTEGER NOT NULL,
+                     no_file INTEGER NOT NULL,
+                     mismatch TEXT NOT NULL,
+                     files TEXT NOT NULL,
+                     work TEXT NOT NULL DEFAULT '',
+                     movement TEXT NOT NULL DEFAULT '',
+                     bars TEXT NOT NULL DEFAULT '',
+                     hidden INTEGER NOT NULL DEFAULT 0,
+                     recovered INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Adds a finalized take with the label that was current when it was recorded.
+    pub fn add(
+        &mut self,
+        record: &TakeRecord,
+        label: &Label,
+        tc_rate: TcRate,
+        recovered: bool,
+    ) -> Result<i64> {
+        let mismatch: Vec<String> = record
+            .mismatch
+            .iter()
+            .map(|(t, n)| format!("{t}={n}"))
+            .collect();
+        self.conn.execute(
+            "INSERT INTO takes (take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate,
+                 frames, rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
+                 work, movement, bars, recovered)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                record.take,
+                record.ref_track,
+                record.tc_start(tc_rate).map(|t| t.to_string()),
+                record.tc_end(tc_rate).map(|t| t.to_string()),
+                record.tc_start_samples.map(|v| v as i64),
+                record.sample_rate,
+                record.frames.map(|v| v as i64),
+                record.rec_ms,
+                record.punches,
+                record.recorded_at,
+                record.fallback,
+                record.no_file,
+                serde_json::to_string(&mismatch).unwrap_or_default(),
+                serde_json::to_string(&record.files).unwrap_or_default(),
+                label.work,
+                label.movement,
+                label.bars,
+                recovered,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Corrects the label of a take (any time during the day, bible).
+    pub fn set_label(&mut self, id: i64, label: &Label) -> Result<()> {
+        self.conn.execute(
+            "UPDATE takes SET work = ?2, movement = ?3, bars = ?4 WHERE id = ?1",
+            params![id, label.work, label.movement, label.bars],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_hidden(&mut self, id: i64, hidden: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE takes SET hidden = ?2 WHERE id = ?1",
+            params![id, hidden],
+        )?;
+        Ok(())
+    }
+
+    /// All takes, oldest first.
+    pub fn takes(&self) -> Result<Vec<LoggedTake>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate, frames,
+                    rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
+                    work, movement, bars, hidden, recovered
+             FROM takes ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let mismatch: String = r.get(13)?;
+            let files: String = r.get(14)?;
+            Ok(LoggedTake {
+                id: r.get(0)?,
+                record: TakeRecord {
+                    seq: 0,
+                    take: r.get(1)?,
+                    ref_track: r.get(2)?,
+                    tc_start_samples: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+                    sample_rate: r.get(6)?,
+                    frames: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+                    rec_ms: r.get(8)?,
+                    punches: r.get(9)?,
+                    recorded_at: r.get(10)?,
+                    fallback: r.get(11)?,
+                    no_file: r.get(12)?,
+                    mismatch: parse_mismatch(&mismatch),
+                    files: serde_json::from_str(&files).unwrap_or_default(),
+                },
+                tc_start: r.get(3)?,
+                tc_end: r.get(4)?,
+                label: Label {
+                    work: r.get(15)?,
+                    movement: r.get(16)?,
+                    bars: r.get(17)?,
+                },
+                hidden: r.get(18)?,
+                recovered: r.get(19)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Highest take number and newest REC time in the log (for restart recovery).
+    pub fn last(&self) -> Result<(Option<u32>, Option<Ms>)> {
+        Ok(self
+            .conn
+            .query_row("SELECT MAX(take), MAX(recorded_at) FROM takes", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?)
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// The label for the next take, as last saved.
+    pub fn current_label(&self) -> Result<Label> {
+        Ok(Label {
+            work: self.setting(keys::WORK)?.unwrap_or_default(),
+            movement: self.setting(keys::MOVEMENT)?.unwrap_or_default(),
+            bars: self.setting(keys::BARS)?.unwrap_or_default(),
+        })
+    }
+
+    pub fn set_current_label(&mut self, label: &Label) -> Result<()> {
+        self.set_setting(keys::WORK, &label.work)?;
+        self.set_setting(keys::MOVEMENT, &label.movement)?;
+        self.set_setting(keys::BARS, &label.bars)
+    }
+}
+
+fn parse_mismatch(json: &str) -> Vec<(String, u32)> {
+    let list: Vec<String> = serde_json::from_str(json).unwrap_or_default();
+    list.iter()
+        .filter_map(|s| {
+            let (t, n) = s.rsplit_once('=')?;
+            Some((t.to_string(), n.parse().ok()?))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tb-log-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn record(take: u32) -> TakeRecord {
+        TakeRecord {
+            seq: 1,
+            take: Some(take),
+            ref_track: Some("Decca".into()),
+            fallback: false,
+            no_file: false,
+            tc_start_samples: Some(3_192_000),
+            sample_rate: Some(48_000),
+            frames: Some(260_781),
+            rec_ms: 5430,
+            punches: 1,
+            recorded_at: 1_000_000 + i64::from(take),
+            mismatch: vec![("Vla".into(), 3)],
+            files: vec!["Decca_09.wav".into(), "Vla_03.wav".into()],
+        }
+    }
+
+    #[test]
+    fn takes_labels_and_settings_survive_reopening() {
+        let dir = temp("reopen");
+        let label = Label {
+            work: "Dvořák 9".into(),
+            movement: "II".into(),
+            bars: "45–80".into(),
+        };
+        {
+            let mut log = TakeLog::open(&dir, &dir.join("cache"), "x").unwrap();
+            assert!(log.in_session_folder());
+            let id = log
+                .add(&record(9), &label, TcRate::integer(25), false)
+                .unwrap();
+            log.add(&record(10), &label, TcRate::integer(25), false)
+                .unwrap();
+            log.set_hidden(id, true).unwrap();
+            log.set_label(
+                id,
+                &Label {
+                    bars: "45–81".into(),
+                    ..label.clone()
+                },
+            )
+            .unwrap();
+            log.set_current_label(&label).unwrap();
+            log.set_setting(keys::REFERENCE, "Decca").unwrap();
+        }
+        let log = TakeLog::open(&dir, &dir.join("cache"), "x").unwrap();
+        let takes = log.takes().unwrap();
+        assert_eq!(takes.len(), 2);
+        assert_eq!(takes[0].record.take, Some(9));
+        assert!(takes[0].hidden);
+        assert_eq!(takes[0].label.bars, "45–81");
+        assert_eq!(takes[0].tc_start.as_deref(), Some("00:01:06:12"));
+        assert_eq!(takes[0].record.mismatch, vec![("Vla".to_string(), 3)]);
+        assert_eq!(takes[0].record.files.len(), 2);
+        assert_eq!(log.current_label().unwrap(), label);
+        assert_eq!(
+            log.setting(keys::REFERENCE).unwrap().as_deref(),
+            Some("Decca")
+        );
+        assert_eq!(log.last().unwrap(), (Some(10), Some(1_000_010)));
+        assert!(dir.join("TakeBoard").join("takes.sqlite").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unwritable_session_folder_uses_the_cache() {
+        let dir = temp("readonly");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the TakeBoard folder should be makes the session folder unusable.
+        std::fs::write(dir.join("TakeBoard"), b"").unwrap();
+        let cache = dir.join("cache");
+        let log = TakeLog::open(&dir, &cache, "session-1").unwrap();
+        assert!(!log.in_session_folder());
+        assert_eq!(log.path(), cache.join("session-1.sqlite"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn second_writer_is_refused_until_the_first_closes() {
+        let dir = temp("busy");
+        let first = TakeLog::open(&dir, &dir.join("cache"), "x").unwrap();
+        assert!(matches!(
+            TakeLog::open(&dir, &dir.join("cache"), "x"),
+            Err(LogError::Busy(_))
+        ));
+        drop(first);
+        assert!(TakeLog::open(&dir, &dir.join("cache"), "x").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let dir = temp("newer");
+        let path = dir.join("takes.sqlite");
+        drop(TakeLog::open_at(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 99)
+            .unwrap();
+        assert!(matches!(TakeLog::open_at(&path), Err(LogError::TooNew(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

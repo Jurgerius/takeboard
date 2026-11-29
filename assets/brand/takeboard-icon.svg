@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="TakeBoard">
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#1d1d1f"/>
+  <circle cx="512" cy="512" r="262" fill="#d92b2b"/>
+  <rect x="378" y="366" width="268" height="66" rx="10" fill="#ffffff"/>
+  <rect x="479" y="366" width="66" height="292" rx="10" fill="#ffffff"/>
+</svg>

@@ -65,6 +65,15 @@ impl TransportState {
     /// REC stays lit until the transport is `Stopped`: `IsStopping` keeps the previous state
     /// (REC after recording, not-rec after playing, unknown when the previous state was not
     /// known). A punch-out goes straight from recording to playing and ends REC.
+    /// Playing back (normal or half speed), not recording.
+    pub fn is_playing(&self) -> bool {
+        use pb::TransportState as T;
+        matches!(
+            self.current_setting.known(),
+            Some(T::TsTransportPlaying | T::TsTransportPlayingHalfSpeed)
+        )
+    }
+
     /// `true` only for `Stopped` (the end of a pass; not `IsStopping`).
     pub fn is_stopped(&self) -> bool {
         self.current_setting
@@ -89,6 +98,23 @@ impl RecordMode {
     /// QuickPunch records the whole Play pass into one file (phase 1 test).
     pub fn is_quick_punch(&self) -> bool {
         self.current_setting.is(pb::RecordMode::RmQuickPunch)
+    }
+}
+
+/// `GetTimelineSelection` with sample locations.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TimelineSelection {
+    pub play_start_marker_time: String,
+    pub in_time: String,
+    pub out_time: String,
+}
+
+impl TimelineSelection {
+    /// Start of the selection or the edit cursor, in samples (Pro Tools 2025.06 answers with
+    /// a sample count as text).
+    pub fn in_samples(&self) -> Option<u64> {
+        self.in_time.trim().parse().ok()
     }
 }
 
@@ -328,6 +354,9 @@ mod tests {
         }
         let stopped = parse(r#"{"current_setting":"TState_TransportStopped"}"#);
         assert!(stopped.is_stopped());
+        assert!(!stopped.is_playing());
+        assert!(parse(r#"{"current_setting":"TS_TransportPlaying"}"#).is_playing());
+        assert!(parse(r#"{"current_setting":"TState_TransportPlaying"}"#).is_playing());
         assert!(!parse(r#"{"current_setting":"TS_TransportIsStopping"}"#).is_stopped());
         assert_eq!(
             stopped.rec_state_after(RecState::Recording),

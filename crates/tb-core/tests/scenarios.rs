@@ -357,9 +357,10 @@ fn playlist_belongs_to_its_track() {
 #[test]
 fn unarmed_reference_uses_other_armed_tracks_and_says_so() {
     let mut s = Sim::new(&["Decca_08.wav", "Vla_03.wav"], &["Decca", "Vla"], &["Vla"]);
+    // Between takes the reference track's own number stays, with the warning.
     let between = s.shown();
     assert_eq!(between.warnings, vec![Warning::ReferenceNotArmed]);
-    assert_eq!((between.take, between.fallback), (Some(3), true));
+    assert_eq!((between.take, between.fallback), (Some(8), false));
     s.run_to(1000);
     s.rec_on();
     let p = s.shown();
@@ -371,6 +372,11 @@ fn unarmed_reference_uses_other_armed_tracks_and_says_so() {
     let r = s.finalize(90_000);
     assert_eq!(r.take, Some(4));
     assert!(r.fallback && r.no_file);
+    assert_eq!(
+        s.shown().take,
+        Some(8),
+        "back to the reference number after the take"
+    );
 }
 
 #[test]
@@ -499,7 +505,7 @@ fn reference_change_applies_from_the_next_take() {
 #[test]
 fn no_reference_track_is_a_warning() {
     let mut s = Sim::standard();
-    s.core.set_reference(None);
+    s.core.set_reference(Some("Gone".into()));
     let d = s.shown();
     assert_eq!(d.warnings, vec![Warning::NoReferenceTrack]);
     assert!(d.fallback);
@@ -723,4 +729,28 @@ fn end_all_logs_takes_that_wait_or_still_record() {
         .map(|seq| s.core.finalize(seq).unwrap().take)
         .collect();
     assert_eq!(takes, vec![Some(9), Some(10)]);
+}
+
+#[test]
+fn first_armed_track_becomes_the_reference() {
+    let mut core = Core::new(0);
+    core.session_opened(TcRate::integer(25), &[]);
+    core.tracks(
+        vec!["Click".into(), "Decca L".into(), "Vn1".into()],
+        vec!["Vn1".into(), "Decca L".into()],
+    );
+    assert_eq!(core.reference(), Some("Decca L"));
+    // Arming changes later never move it.
+    core.tracks(
+        vec!["Click".into(), "Decca L".into(), "Vn1".into()],
+        vec!["Vn1".into()],
+    );
+    assert_eq!(core.reference(), Some("Decca L"));
+}
+
+#[test]
+fn first_track_becomes_the_reference_when_nothing_is_armed() {
+    let mut core = Core::new(0);
+    core.tracks(vec!["Click".into(), "Vn1".into()], vec![]);
+    assert_eq!(core.reference(), Some("Click"));
 }

@@ -349,7 +349,7 @@ async fn cmd_watch(config: &ClientConfig, interval: Duration) -> Result<()> {
                     last_rec = Some(RecState::Unknown);
                 }
                 // After a Pro Tools restart the PTSL session id is no longer valid.
-                if consecutive_errors % 10 == 0 {
+                if consecutive_errors.is_multiple_of(10) {
                     match Client::connect(config.clone()).await {
                         Ok(c) => {
                             println!("{}  reconnected (host {})", clock.now(), c.host_version());

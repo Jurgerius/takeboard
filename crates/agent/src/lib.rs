@@ -22,10 +22,13 @@ pub use host::{Host, MediaInfo, PtslHost, SessionInfo, TrackInfo};
 const DISPLAY_TICK: Duration = Duration::from_millis(50);
 /// Session, track list and record mode are asked once a second (bible: fallback polling).
 const SLOW_POLL: Duration = Duration::from_secs(1);
+/// The edit cursor is asked four times a second (PTSL has no playhead position or event).
+const CURSOR_POLL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// Reference track for the take number.
+    /// Reference track forced for every session (`tb-agent --ref`). `None`: the first armed
+    /// track, until [`Control::SetReference`] chooses another.
     pub reference: Option<String>,
     /// Transport poll interval.
     pub interval: Duration,
@@ -40,6 +43,13 @@ impl Default for Options {
     }
 }
 
+/// Requests from the app to the running agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Reference track for the next take (a take in progress keeps its own).
+    SetReference(String),
+}
+
 /// What the agent reports. The terminal tool prints these; later the app and the iPad
 /// server will show them.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,8 +58,16 @@ pub enum AgentEvent {
     Display(Display),
     /// A take was finalized and goes into the log.
     Take { record: TakeRecord, tc_rate: TcRate },
-    /// A session was opened (its Audio Files folder) or closed (`None`).
-    Session(Option<PathBuf>),
+    /// A session was opened (its Audio Files folder and TC rate) or closed (`None`).
+    Session(Option<(PathBuf, TcRate)>),
+    /// Audio tracks of the session in session order (sent when they change).
+    Tracks(Vec<TrackInfo>),
+    /// The reference track changed (chosen automatically or by the app).
+    Reference(Option<String>),
+    /// The edit cursor moved (timeline position in samples).
+    Cursor(Option<u64>),
+    /// Playback (not recording) started or stopped, from a valid transport answer.
+    Playing(bool),
     /// Something worth a line in the terminal (folder watching, `GetMediaFileInfo` check).
     Note(String),
 }
@@ -108,6 +126,24 @@ fn spawn_transport<H: Host>(host: H, interval: Duration, tx: mpsc::UnboundedSend
     });
 }
 
+fn spawn_cursor<H: Host>(host: H, events: mpsc::UnboundedSender<AgentEvent>) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(CURSOR_POLL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last: Option<Option<u64>> = None;
+        loop {
+            ticker.tick().await;
+            let pos = host.cursor().await.unwrap_or(None);
+            if last != Some(pos) {
+                if events.send(AgentEvent::Cursor(pos)).is_err() {
+                    break;
+                }
+                last = Some(pos);
+            }
+        }
+    });
+}
+
 fn spawn_slow<H: Host>(host: H, tx: mpsc::UnboundedSender<Msg>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(SLOW_POLL);
@@ -144,6 +180,7 @@ pub async fn run<H: Host>(
     host: H,
     options: Options,
     events: mpsc::UnboundedSender<AgentEvent>,
+    mut controls: mpsc::UnboundedReceiver<Control>,
     shutdown: impl Future<Output = ()>,
 ) -> Vec<TakeRecord> {
     let mut core = Core::new(now_ms());
@@ -151,13 +188,18 @@ pub async fn run<H: Host>(
     let (tx, mut rx) = mpsc::unbounded_channel();
     spawn_transport(host.clone(), options.interval, tx.clone());
     spawn_slow(host.clone(), tx);
+    spawn_cursor(host.clone(), events.clone());
 
     let mut prev_rec = RecState::Unknown;
     let mut last_ok: Option<Ms> = None;
-    let mut session: Option<SessionInfo> = None;
+    let mut playing = false;
+    // `None` until the first answer: "no session" must be reported too, not only changes.
+    let mut session: Option<Option<SessionInfo>> = None;
     let mut audio_dir: Option<PathBuf> = None;
     let mut fw: Option<FolderWatcher> = None;
     let mut last_display: Option<Display> = None;
+    let mut last_tracks: Option<Vec<TrackInfo>> = None;
+    let mut last_reference: Option<String> = None;
     let mut tick = tokio::time::interval(DISPLAY_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::pin!(shutdown);
@@ -165,6 +207,10 @@ pub async fn run<H: Host>(
     loop {
         tokio::select! {
             () = &mut shutdown => break,
+
+            Some(c) = controls.recv() => match c {
+                Control::SetReference(r) => core.set_reference(Some(r)),
+            },
 
             Some(msg) = rx.recv() => match msg {
                 Msg::Transport(at, Ok(state)) => {
@@ -182,6 +228,10 @@ pub async fn run<H: Host>(
                         RecState::Unknown => Rec::Unknown,
                     };
                     core.transport(at, rec, state.is_stopped());
+                    if state.is_playing() != playing {
+                        playing = state.is_playing();
+                        let _ = events.send(AgentEvent::Playing(playing));
+                    }
                 }
                 Msg::Transport(at, Err(e)) => {
                     // A failed query proves the state is unverified: dim at once. The next
@@ -190,11 +240,15 @@ pub async fn run<H: Host>(
                     core.transport_error(at);
                     tracing::debug!("GetTransportState: {e}");
                 }
-                Msg::Session(Ok(s)) if s != session => {
+                Msg::Session(Ok(s)) if session.as_ref() != Some(&s) => {
                     fw = None;
                     audio_dir = None;
                     match &s {
                         Some(info) => {
+                            // A new session starts with the forced or automatic reference;
+                            // the app then sends the one saved with the session.
+                            core.set_reference(options.reference.clone());
+                            last_tracks = None;
                             let dir = info.audio_dir();
                             let existing: Vec<ExistingFile> = watch::scan_takes(&dir)
                                 .map(|t| {
@@ -219,7 +273,7 @@ pub async fn run<H: Host>(
                                     )));
                                 }
                             }
-                            let _ = events.send(AgentEvent::Session(Some(dir.clone())));
+                            let _ = events.send(AgentEvent::Session(Some((dir.clone(), info.tc_rate))));
                             audio_dir = Some(dir);
                         }
                         None => {
@@ -227,13 +281,17 @@ pub async fn run<H: Host>(
                             let _ = events.send(AgentEvent::Session(None));
                         }
                     }
-                    session = s;
+                    session = Some(s);
                 }
                 Msg::Session(_) => {}
                 Msg::Tracks(t) => {
                     let all = t.iter().map(|t| t.name.clone()).collect();
                     let armed = t.iter().filter(|t| t.armed).map(|t| t.name.clone()).collect();
                     core.tracks(all, armed);
+                    if last_tracks.as_ref() != Some(&t) {
+                        let _ = events.send(AgentEvent::Tracks(t.clone()));
+                        last_tracks = Some(t);
+                    }
                 }
                 Msg::QuickPunch(q) => core.record_mode(q),
             },
@@ -259,6 +317,11 @@ pub async fn run<H: Host>(
 
             _ = tick.tick() => {
                 let now = now_ms();
+                let reference = core.reference().map(str::to_string);
+                if reference != last_reference {
+                    let _ = events.send(AgentEvent::Reference(reference.clone()));
+                    last_reference = reference;
+                }
                 if let Some(dir) = audio_dir.clone() {
                     while let Some(req) = core.finalize_due(now) {
                         finalize(&mut core, &host, &dir, &events, req.seq);
