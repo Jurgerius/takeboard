@@ -29,13 +29,16 @@ struct AppState {
     tracks: Vec<TrackInfo>,
     reference: Option<String>,
     display: Option<Display>,
-    /// Restart recovery ran for this Audio Files folder.
-    recovered_for: Option<PathBuf>,
+    /// Restart recovery ran for this Audio Files folder and reference track.
+    recovered_for: Option<(PathBuf, String)>,
     on_top: bool,
     note: Option<String>,
     /// Edit cursor in samples (PTSL has no live playhead).
     cursor: Option<u64>,
     playing: bool,
+    /// Label of each take as it was when its REC started, keyed by REC start time: a label
+    /// typed for the next take during REC or the settle second must not land on this one.
+    rec_labels: Vec<(i64, Label)>,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -289,8 +292,25 @@ fn on_session(s: &mut AppState, opened: Option<(PathBuf, TcRate)>) {
     s.audio_dir = Some(audio_dir);
 }
 
+/// Remembers the label when a REC (punch-in) starts.
+fn on_display(s: &mut AppState, d: Display) {
+    if let Some(since) = d.shown.as_ref().filter(|x| x.rec).and_then(|x| x.rec_since)
+        && !s.rec_labels.iter().any(|(t, _)| *t == since)
+    {
+        s.rec_labels.push((since, s.label.clone()));
+    }
+    s.display = Some(d);
+}
+
 fn on_take(s: &mut AppState, record: &TakeRecord, tc_rate: TcRate) {
-    let label = s.label.clone();
+    // The label from when this take started; the current one only if REC was never seen.
+    let label = s
+        .rec_labels
+        .iter()
+        .find(|(t, _)| *t == record.recorded_at)
+        .map(|(_, l)| l.clone())
+        .unwrap_or_else(|| s.label.clone());
+    s.rec_labels.retain(|(t, _)| *t > record.recorded_at);
     if let Some(log) = s.log.as_mut()
         && let Err(e) = log.add(record, &label, tc_rate, false)
     {
@@ -306,40 +326,46 @@ fn on_reference(s: &mut AppState, reference: Option<String>) {
     recover(s);
 }
 
-/// After a crash or a quit during recording: takes on the reference track that are newer
-/// than the log get an entry from their file (bible: "rozpracovaný záběr se doplní ze
-/// souboru"). Runs once per session and only when the log already has takes.
+/// After a crash or a quit during recording: take files on the reference track that no
+/// logged take lists get an entry from their file (bible: "rozpracovaný záběr se doplní ze
+/// souboru"). Files are matched by name, so other tracks' numbers never hide a take. Only
+/// files born after the log was created count, so a new log does not import old history.
+/// Runs once per session and reference track.
 fn recover(s: &mut AppState) {
     let (Some(dir), Some(reference)) = (s.audio_dir.clone(), s.reference.clone()) else {
         return;
     };
-    if s.recovered_for.as_ref() == Some(&dir) {
+    let key = (dir.clone(), reference.clone());
+    if s.recovered_for.as_ref() == Some(&key) {
         return;
     }
-    s.recovered_for = Some(dir.clone());
+    s.recovered_for = Some(key);
     let label = s.label.clone();
     let tc_rate = s.tc_rate;
     let Some(log) = s.log.as_mut() else {
         return;
     };
-    let Ok((Some(last_take), last_at)) = log.last() else {
+    let (Ok(logged), Ok(since)) = (log.logged_files(), log.created_at()) else {
         return;
     };
     let Ok(files) = watch::scan_takes(&dir) else {
         return;
     };
-    let mut missing: Vec<(u32, String, TakeRecord)> = Vec::new();
+    // One entry per take number (non-interleaved .L/.R files are one take).
+    let mut missing: Vec<TakeRecord> = Vec::new();
     for f in files {
         let on_ref = f.name.track == reference
             || f.name
                 .track
                 .strip_prefix(&format!("{reference}."))
                 .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let file_name = f
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let born = f.created.map(agent_ms);
-        if !on_ref
-            || f.name.take <= last_take
-            || born.is_some_and(|b| last_at.is_some_and(|l| b <= l))
-        {
+        if !on_ref || logged.contains(&file_name) || born.is_none_or(|b| b <= since) {
             continue;
         }
         let Ok(h) = bwf::read(&f.path) else { continue };
@@ -347,36 +373,28 @@ fn recover(s: &mut AppState) {
             // Still being recorded: the agent logs it when it stops.
             continue;
         }
-        let file_name = f
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if missing.iter().any(|(t, _, _)| *t == f.name.take) {
+        if let Some(r) = missing.iter_mut().find(|r| r.take == Some(f.name.take)) {
+            r.files.push(file_name);
             continue;
         }
-        missing.push((
-            f.name.take,
-            file_name.clone(),
-            TakeRecord {
-                seq: 0,
-                take: Some(f.name.take),
-                ref_track: Some(reference.clone()),
-                fallback: false,
-                no_file: false,
-                tc_start_samples: h.time_reference,
-                sample_rate: Some(h.sample_rate),
-                frames: Some(h.frames),
-                rec_ms: 0,
-                punches: 0,
-                recorded_at: born.unwrap_or(0),
-                mismatch: Vec::new(),
-                files: vec![file_name],
-            },
-        ));
+        missing.push(TakeRecord {
+            seq: 0,
+            take: Some(f.name.take),
+            ref_track: Some(reference.clone()),
+            fallback: false,
+            no_file: false,
+            tc_start_samples: h.time_reference,
+            sample_rate: Some(h.sample_rate),
+            frames: Some(h.frames),
+            rec_ms: 0,
+            punches: 0,
+            recorded_at: born.unwrap_or(0),
+            mismatch: Vec::new(),
+            files: vec![file_name],
+        });
     }
-    missing.sort_by_key(|(t, _, _)| *t);
-    for (_, _, record) in missing {
+    missing.sort_by_key(|r| r.recorded_at);
+    for record in missing {
         let _ = log.add(&record, &label, tc_rate, true);
     }
 }
@@ -389,7 +407,7 @@ fn agent_ms(t: std::time::SystemTime) -> i64 {
 fn on_agent_event(app: &tauri::AppHandle, shared: &Shared, ev: AgentEvent) {
     let mut s = shared.lock().expect("state lock");
     match ev {
-        AgentEvent::Display(d) => s.display = Some(d),
+        AgentEvent::Display(d) => on_display(&mut s, d),
         AgentEvent::Take { record, tc_rate } => on_take(&mut s, &record, tc_rate),
         AgentEvent::Session(opened) => on_session(&mut s, opened),
         AgentEvent::Tracks(t) => s.tracks = t,
@@ -561,6 +579,7 @@ fn main() {
                 note: None,
                 cursor: None,
                 playing: false,
+                rec_labels: Vec::new(),
             }));
             app.manage(shared.clone());
 
@@ -638,6 +657,61 @@ mod tests {
             tc_start: None,
             tc_end: None,
         }
+    }
+
+    fn state() -> AppState {
+        let (controls, _rx) = mpsc::unbounded_channel();
+        AppState {
+            controls,
+            cache_dir: std::env::temp_dir(),
+            audio_dir: None,
+            tc_rate: TcRate::integer(25),
+            log: None,
+            label: Label::default(),
+            tracks: Vec::new(),
+            reference: None,
+            display: None,
+            recovered_for: None,
+            on_top: true,
+            note: None,
+            cursor: None,
+            playing: false,
+            rec_labels: Vec::new(),
+        }
+    }
+
+    fn rec_display(since: i64) -> Display {
+        Display {
+            status: Status::Ok,
+            shown: Some(tb_core::Shown {
+                rec: true,
+                take: Some(9),
+                provisional: false,
+                fallback: false,
+                next: None,
+                rec_since: Some(since),
+                warnings: Vec::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn take_keeps_the_label_from_its_rec_start() {
+        let mut s = state();
+        s.label.work = "Dvořák 9".into();
+        on_display(&mut s, rec_display(1000));
+        // During REC (or the settle second) the label for the next take is typed.
+        s.label.work = "Dvořák 8".into();
+        let label = s
+            .rec_labels
+            .iter()
+            .find(|(t, _)| *t == 1000)
+            .map(|(_, l)| l.work.clone());
+        assert_eq!(label.as_deref(), Some("Dvořák 9"));
+        let mut r = logged(0, 9, 0, 1).record;
+        r.recorded_at = 1000;
+        on_take(&mut s, &r, TcRate::integer(25));
+        assert!(s.rec_labels.is_empty(), "snapshot used up");
     }
 
     #[test]

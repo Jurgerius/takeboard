@@ -63,6 +63,8 @@ pub mod keys {
     pub const MOVEMENT: &str = "label_movement";
     pub const BARS: &str = "label_bars";
     pub const PROJECT: &str = "project_name";
+    /// When this log file was created (ms): restart recovery only looks at newer files.
+    pub const CREATED_AT: &str = "created_at";
 }
 
 pub struct TakeLog {
@@ -83,16 +85,102 @@ impl std::fmt::Debug for TakeLog {
 impl TakeLog {
     /// Opens the log of the session whose folder is `session_dir`. Falls back to
     /// `cache_dir/<cache_name>.sqlite` when the session folder cannot be written.
+    ///
+    /// When the location changes between runs, takes from the other file are merged in, so
+    /// nothing recorded, corrected or hidden disappears: a cache log is merged into the
+    /// session log (and then renamed `*.merged`), a session log that can still be read is
+    /// merged into the cache.
     pub fn open(session_dir: &Path, cache_dir: &Path, cache_name: &str) -> Result<Self> {
         let in_session = session_dir.join("TakeBoard").join("takes.sqlite");
+        let cached = cache_dir.join(format!("{cache_name}.sqlite"));
         match Self::open_at(&in_session) {
             Ok(mut log) => {
                 log.in_session = true;
+                if cached.exists() {
+                    log.merge_from(&cached)?;
+                    let _ = std::fs::rename(&cached, cached.with_extension("sqlite.merged"));
+                }
                 Ok(log)
             }
             Err(e @ LogError::Busy(_)) => Err(e),
-            Err(_) => Self::open_at(&cache_dir.join(format!("{cache_name}.sqlite"))),
+            Err(_) => {
+                let mut log = Self::open_at(&cached)?;
+                if in_session.exists() {
+                    // Read-only session folder: keep what its log already has.
+                    let _ = log.merge_from(&in_session);
+                }
+                Ok(log)
+            }
         }
+    }
+
+    /// Adds the takes of the log at `other` that this log does not have (same REC time and
+    /// number), with their labels and flags, and settings this log has not set.
+    pub fn merge_from(&mut self, other: &Path) -> Result<usize> {
+        let conn = Connection::open_with_flags(other, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let theirs = read_takes(&conn)?;
+        let ours = self.takes()?;
+        let mut added = 0;
+        for t in theirs {
+            let known = ours.iter().any(|o| {
+                o.record.recorded_at == t.record.recorded_at && o.record.take == t.record.take
+            });
+            if known {
+                continue;
+            }
+            self.insert(&t)?;
+            added += 1;
+        }
+        let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+        let settings: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (k, v) in settings {
+            if k == keys::CREATED_AT {
+                // The older log decides which files recovery may still add.
+                let theirs: Ms = v.parse().unwrap_or(Ms::MAX);
+                if theirs < self.created_at()? {
+                    self.set_setting(&k, &v)?;
+                }
+            } else if self.setting(&k)?.is_none() {
+                self.set_setting(&k, &v)?;
+            }
+        }
+        Ok(added)
+    }
+
+    fn insert(&mut self, t: &LoggedTake) -> Result<()> {
+        let r = &t.record;
+        let mismatch: Vec<String> = r.mismatch.iter().map(|(t, n)| format!("{t}={n}")).collect();
+        self.conn.execute(
+            "INSERT INTO takes (take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate,
+                 frames, rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
+                 work, movement, bars, hidden, recovered)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19)",
+            params![
+                r.take,
+                r.ref_track,
+                t.tc_start,
+                t.tc_end,
+                r.tc_start_samples.map(|v| v as i64),
+                r.sample_rate,
+                r.frames.map(|v| v as i64),
+                r.rec_ms,
+                r.punches,
+                r.recorded_at,
+                r.fallback,
+                r.no_file,
+                serde_json::to_string(&mismatch).unwrap_or_default(),
+                serde_json::to_string(&r.files).unwrap_or_default(),
+                t.label.work,
+                t.label.movement,
+                t.label.bars,
+                t.hidden,
+                t.recovered,
+            ],
+        )?;
+        Ok(())
     }
 
     /// Opens or creates the log file at `path` (and its folder).
@@ -126,6 +214,12 @@ impl TakeLog {
             _lock: lock,
         };
         log.migrate()?;
+        if log.setting(keys::CREATED_AT)?.is_none() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as Ms);
+            log.set_setting(keys::CREATED_AT, &now.to_string())?;
+        }
         Ok(log)
     }
 
@@ -240,53 +334,24 @@ impl TakeLog {
 
     /// All takes, oldest first.
     pub fn takes(&self) -> Result<Vec<LoggedTake>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate, frames,
-                    rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
-                    work, movement, bars, hidden, recovered
-             FROM takes ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            let mismatch: String = r.get(13)?;
-            let files: String = r.get(14)?;
-            Ok(LoggedTake {
-                id: r.get(0)?,
-                record: TakeRecord {
-                    seq: 0,
-                    take: r.get(1)?,
-                    ref_track: r.get(2)?,
-                    tc_start_samples: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
-                    sample_rate: r.get(6)?,
-                    frames: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
-                    rec_ms: r.get(8)?,
-                    punches: r.get(9)?,
-                    recorded_at: r.get(10)?,
-                    fallback: r.get(11)?,
-                    no_file: r.get(12)?,
-                    mismatch: parse_mismatch(&mismatch),
-                    files: serde_json::from_str(&files).unwrap_or_default(),
-                },
-                tc_start: r.get(3)?,
-                tc_end: r.get(4)?,
-                label: Label {
-                    work: r.get(15)?,
-                    movement: r.get(16)?,
-                    bars: r.get(17)?,
-                },
-                hidden: r.get(18)?,
-                recovered: r.get(19)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        read_takes(&self.conn)
     }
 
-    /// Highest take number and newest REC time in the log (for restart recovery).
-    pub fn last(&self) -> Result<(Option<u32>, Option<Ms>)> {
+    /// When the log was created (ms since the UNIX epoch).
+    pub fn created_at(&self) -> Result<Ms> {
         Ok(self
-            .conn
-            .query_row("SELECT MAX(take), MAX(recorded_at) FROM takes", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?)
+            .setting(keys::CREATED_AT)?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0))
+    }
+
+    /// Names of all files listed by logged takes (restart recovery skips them).
+    pub fn logged_files(&self) -> Result<std::collections::HashSet<String>> {
+        Ok(self
+            .takes()?
+            .into_iter()
+            .flat_map(|t| t.record.files)
+            .collect())
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -321,6 +386,47 @@ impl TakeLog {
         self.set_setting(keys::MOVEMENT, &label.movement)?;
         self.set_setting(keys::BARS, &label.bars)
     }
+}
+
+fn read_takes(conn: &Connection) -> Result<Vec<LoggedTake>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, take, ref_track, tc_start, tc_end, tc_start_samples, sample_rate, frames,
+                rec_ms, punches, recorded_at, fallback, no_file, mismatch, files,
+                work, movement, bars, hidden, recovered
+         FROM takes ORDER BY id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let mismatch: String = r.get(13)?;
+        let files: String = r.get(14)?;
+        Ok(LoggedTake {
+            id: r.get(0)?,
+            record: TakeRecord {
+                seq: 0,
+                take: r.get(1)?,
+                ref_track: r.get(2)?,
+                tc_start_samples: r.get::<_, Option<i64>>(5)?.map(|v| v as u64),
+                sample_rate: r.get(6)?,
+                frames: r.get::<_, Option<i64>>(7)?.map(|v| v as u64),
+                rec_ms: r.get(8)?,
+                punches: r.get(9)?,
+                recorded_at: r.get(10)?,
+                fallback: r.get(11)?,
+                no_file: r.get(12)?,
+                mismatch: parse_mismatch(&mismatch),
+                files: serde_json::from_str(&files).unwrap_or_default(),
+            },
+            tc_start: r.get(3)?,
+            tc_end: r.get(4)?,
+            label: Label {
+                work: r.get(15)?,
+                movement: r.get(16)?,
+                bars: r.get(17)?,
+            },
+            hidden: r.get(18)?,
+            recovered: r.get(19)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn parse_mismatch(json: &str) -> Vec<(String, u32)> {
@@ -403,7 +509,8 @@ mod tests {
             log.setting(keys::REFERENCE).unwrap().as_deref(),
             Some("Decca")
         );
-        assert_eq!(log.last().unwrap(), (Some(10), Some(1_000_010)));
+        assert!(log.logged_files().unwrap().contains("Vla_03.wav"));
+        assert!(log.created_at().unwrap() > 0);
         assert!(dir.join("TakeBoard").join("takes.sqlite").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -418,6 +525,44 @@ mod tests {
         let log = TakeLog::open(&dir, &cache, "session-1").unwrap();
         assert!(!log.in_session_folder());
         assert_eq!(log.path(), cache.join("session-1.sqlite"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_log_is_merged_back_when_the_session_folder_is_writable_again() {
+        let dir = temp("merge");
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Run 1: the session folder is not usable, takes go to the cache.
+        std::fs::write(dir.join("TakeBoard"), b"").unwrap();
+        {
+            let mut log = TakeLog::open(&dir, &cache, "s").unwrap();
+            assert!(!log.in_session_folder());
+            let id = log
+                .add(&record(9), &Label::default(), TcRate::integer(25), false)
+                .unwrap();
+            log.set_hidden(id, true).unwrap();
+            log.set_setting(keys::REFERENCE, "Decca").unwrap();
+        }
+        // Run 2: the folder works again; nothing recorded in run 1 is lost.
+        std::fs::remove_file(dir.join("TakeBoard")).unwrap();
+        let mut log = TakeLog::open(&dir, &cache, "s").unwrap();
+        assert!(log.in_session_folder());
+        let takes = log.takes().unwrap();
+        assert_eq!(takes.len(), 1);
+        assert!(takes[0].hidden);
+        assert_eq!(
+            log.setting(keys::REFERENCE).unwrap().as_deref(),
+            Some("Decca")
+        );
+        assert!(
+            !cache.join("s.sqlite").exists(),
+            "cache renamed after the merge"
+        );
+        // Merging the same takes again adds nothing.
+        log.add(&record(10), &Label::default(), TcRate::integer(25), false)
+            .unwrap();
+        assert_eq!(log.merge_from(&cache.join("s.sqlite.merged")).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

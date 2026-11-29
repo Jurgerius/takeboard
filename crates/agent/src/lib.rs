@@ -249,6 +249,9 @@ pub async fn run<H: Host>(
                             // the app then sends the one saved with the session.
                             core.set_reference(options.reference.clone());
                             last_tracks = None;
+                            // Announce the reference again for the new session, even if it
+                            // is the same name (the app recovers takes on that event).
+                            last_reference = None;
                             let dir = info.audio_dir();
                             let existing: Vec<ExistingFile> = watch::scan_takes(&dir)
                                 .map(|t| {

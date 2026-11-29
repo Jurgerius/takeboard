@@ -18,7 +18,7 @@ Stav: **hotovo.** Test na Pro Tools 2025.06 proběhl 29. 11. 2026 v testovací s
 | Navíc: jeden zapisovatel logu | hotovo: zámek u souboru logu, druhá instance appky do logu nezapisuje |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (108 testů). Spuštění: `cargo run -p app` (binárka `takeboard`).
+jsou čisté (110 testů). Spuštění: `cargo run -p app` (binárka `takeboard`).
 
 ### Jak to funguje
 
