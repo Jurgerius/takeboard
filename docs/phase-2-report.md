@@ -17,7 +17,7 @@ armnuté stopy `Decca`, `Vla`, `Vc`, `Cb`, referenční `Decca`). Dvě věci zů
 | 8. Testy bez Pro Tools | hotovo: 19 scénářů `tb-core`, 2 testy agenta s falešným Pro Tools a skutečnou složkou |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (93 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v cloudu sestaví a otestuje.
+jsou čisté (96 testů). `tb-core` nezávisí na `ptsl`, takže ho Codex v cloudu sestaví a otestuje.
 
 ### Jak to funguje
 

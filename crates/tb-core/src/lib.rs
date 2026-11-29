@@ -226,6 +226,8 @@ struct Run {
     fallback: bool,
     /// Tracks armed when the take started (for the fallback number).
     armed: BTreeSet<String>,
+    /// The take started before the first track list: `armed` and `fallback` wait for it.
+    snapshot_open: bool,
     files: Vec<String>,
 }
 
@@ -375,10 +377,36 @@ impl Core {
 
     /// Track names in the session and which of them are record-enabled.
     pub fn tracks(&mut self, all: Vec<String>, armed: Vec<String>) {
-        self.tracks = Some(Tracks {
-            all: all.into_iter().collect(),
-            armed: armed.into_iter().collect(),
-        });
+        let all: BTreeSet<String> = all.into_iter().collect();
+        let armed: BTreeSet<String> = armed.into_iter().collect();
+        // A take that started before the first track list gets its snapshot now; later
+        // arming changes never touch it.
+        for run in self.run.iter_mut().chain(self.finishing.iter_mut()) {
+            if run.snapshot_open {
+                run.snapshot_open = false;
+                run.armed = armed.clone();
+                run.fallback = run
+                    .reference
+                    .as_deref()
+                    .is_none_or(|r| !all.contains(r) || !armed.contains(r));
+            }
+        }
+        self.tracks = Some(Tracks { all, armed });
+    }
+
+    /// Ends the pass in progress and returns every take still waiting for the log, oldest
+    /// first, so a shutdown can log them without waiting for the settle time.
+    pub fn end_all(&mut self, now: Ms) -> Vec<u64> {
+        if let Some(run) = self.run.as_ref()
+            && run.rec_since.is_some()
+        {
+            self.rec_stop(now);
+        }
+        if let Some(mut run) = self.run.take() {
+            run.pass_end = Some(now);
+            self.finishing.push(run);
+        }
+        self.finishing.iter().map(|r| r.seq).collect()
     }
 
     pub fn record_mode(&mut self, quick_punch: bool) {
@@ -458,6 +486,15 @@ impl Core {
             seq: run.seq,
             files: run.files.clone(),
         })
+    }
+
+    /// Files of a take that waits for the log.
+    pub fn take_files(&self, seq: u64) -> Vec<String> {
+        self.finishing
+            .iter()
+            .find(|r| r.seq == seq)
+            .map(|r| r.files.clone())
+            .unwrap_or_default()
     }
 
     /// Turns an ended pass into a log entry. Call after reading the final headers.
@@ -709,6 +746,7 @@ impl Core {
             reference,
             fallback,
             armed: self.armed().into_iter().cloned().collect(),
+            snapshot_open: self.tracks.is_none(),
             files: Vec::new(),
         };
         self.next_seq += 1;

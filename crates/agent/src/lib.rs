@@ -272,6 +272,15 @@ pub async fn run<H: Host>(
             }
         }
     }
+    // Takes that already stopped (or REC still running) go into the log before returning:
+    // wait for the headers to settle, then finalize them.
+    let waiting = core.end_all(now_ms());
+    if let (false, Some(dir)) = (waiting.is_empty(), audio_dir) {
+        tokio::time::sleep(Duration::from_millis(tb_core::SETTLE_MS as u64)).await;
+        for seq in waiting {
+            finalize(&mut core, &host, &dir, &events, seq);
+        }
+    }
     core.records().to_vec()
 }
 
@@ -290,11 +299,7 @@ fn finalize<H: Host>(
             }
         }
     }
-    let files = core
-        .finalize_due(now_ms())
-        .filter(|r| r.seq == seq)
-        .map(|r| r.files)
-        .unwrap_or_default();
+    let files = core.take_files(seq);
     for name in &files {
         if let Some(h) = header_of(&dir.join(name)) {
             core.file_header(name, h);

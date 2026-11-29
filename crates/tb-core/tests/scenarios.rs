@@ -675,3 +675,52 @@ fn fallback_number_uses_the_tracks_armed_when_the_take_started() {
     assert_eq!(r.take, Some(4));
     assert_eq!(r.mismatch, vec![("Vc".to_string(), 3)]);
 }
+
+#[test]
+fn take_started_before_the_track_list_gets_its_snapshot_later() {
+    let mut core = Core::new(0);
+    core.session_opened(
+        TcRate::integer(25),
+        &[
+            ExistingFile::done("Decca_08.wav"),
+            ExistingFile::done("Vla_03.wav"),
+        ],
+    );
+    core.set_reference(Some("Decca".into()));
+    // The agent starts during REC: the transport answers before the first track list.
+    core.transport(100, Rec::Recording, false);
+    core.tracks(vec!["Decca".into(), "Vla".into()], vec!["Vla".into()]);
+    core.file_created("Vla_04.wav", 50);
+    let d = core.display(200).shown.unwrap();
+    assert_eq!((d.take, d.provisional, d.fallback), (Some(4), false, true));
+    // Arming changes afterwards do not touch the snapshot.
+    core.tracks(
+        vec!["Decca".into(), "Vla".into()],
+        vec!["Decca".into(), "Vla".into()],
+    );
+    core.transport(3000, Rec::NotRecording, true);
+    let seq = core.finalize_due(4100).unwrap().seq;
+    let r = core.finalize(seq).unwrap();
+    assert_eq!((r.take, r.fallback), (Some(4), true));
+}
+
+#[test]
+fn end_all_logs_takes_that_wait_or_still_record() {
+    let mut s = Sim::standard();
+    s.run_to(1000);
+    s.file("Decca_09.wav", 1020);
+    s.rec_on();
+    s.run_to(2000);
+    s.stop();
+    s.run_to(2200);
+    s.file("Decca_10.wav", 2220);
+    s.rec_on();
+    s.run_to(2500);
+    let waiting = s.core.end_all(s.now);
+    assert_eq!(waiting.len(), 2);
+    let takes: Vec<Option<u32>> = waiting
+        .into_iter()
+        .map(|seq| s.core.finalize(seq).unwrap().take)
+        .collect();
+    assert_eq!(takes, vec![Some(9), Some(10)]);
+}

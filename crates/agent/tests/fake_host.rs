@@ -250,3 +250,22 @@ async fn is_stopping_after_a_stale_stretch_does_not_bring_rec_back() {
         .await;
     h.finish().await;
 }
+
+#[tokio::test]
+async fn shutdown_right_after_a_stop_still_logs_the_take() {
+    let mut h = Harness::start("shutdown", &["Decca_08.wav"]).await;
+    h.wait_display(5.0, |d| shown_take(d).is_some()).await;
+    h.host.set("TState_TransportIsCued");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    std::fs::write(h.audio.join("Decca_09.wav"), b"").unwrap();
+    h.host.set("TState_TransportRecording");
+    h.wait_display(3.0, |d| shown_take(d) == Some((true, Some(9))))
+        .await;
+    h.host.set("TState_TransportStopped");
+    h.wait_display(3.0, |d| shown_take(d).is_some_and(|(rec, _)| !rec))
+        .await;
+    // Ctrl+C before the settle time is over.
+    let records = h.finish().await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].take, Some(9));
+}
