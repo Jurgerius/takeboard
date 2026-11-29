@@ -279,7 +279,8 @@ fn quick_punch_pass_with_two_punch_ins_is_one_take() {
     s.file("Decca_09.wav", 1005);
     s.run_to(2000);
     s.rec_on();
-    assert_eq!(s.shown().take, Some(9));
+    let first = s.shown();
+    assert_eq!(first.take, Some(9));
     s.run_to(3400);
     s.play();
     let between = s.shown();
@@ -296,12 +297,15 @@ fn quick_punch_pass_with_two_punch_ins_is_one_take() {
         second.warnings.is_empty(),
         "no 'No file' on the second punch-in"
     );
+    assert_ne!(second.rec_since, first.rec_since);
+    assert_eq!(second.take_started, first.take_started, "one take");
     s.play();
     s.run_to(8000);
     s.stop();
     let r = s.finalize(340_000);
     assert_eq!(r.take, Some(9));
     assert_eq!(r.punches, 2);
+    assert_eq!(Some(r.recorded_at), first.take_started);
     assert_eq!(r.rec_ms, 1400 + 2600);
     assert!(
         s.core.finalize_due(s.now + 5000).is_none(),
@@ -334,14 +338,18 @@ fn punch_in_outside_quick_punch_is_a_new_take() {
 }
 
 #[test]
-fn deleted_file_never_lowers_the_number() {
+fn undo_removes_the_newest_file_and_the_number_goes_back() {
+    // Undo after recording deletes the file; Pro Tools names the next take `_15` again.
     let mut s = Sim::new(&["Decca_14.wav", "Decca_15.wav"], &["Decca"], &["Decca"]);
     s.core.file_removed("Decca_15.wav");
     let d = s.shown();
-    assert_eq!((d.take, d.next), (Some(15), Some(16)));
+    assert_eq!((d.take, d.next), (Some(14), Some(15)));
     s.run_to(1000);
-    let r = s.take(&["Decca_16.wav"], 2000);
-    assert_eq!(r.take, Some(16));
+    let r = s.take(&["Decca_15.wav"], 2000);
+    assert_eq!(r.take, Some(15));
+    // An older file going away changes nothing.
+    s.core.file_removed("Decca_14.wav");
+    assert_eq!(s.shown().next, Some(16));
 }
 
 #[test]
@@ -355,11 +363,65 @@ fn playlist_belongs_to_its_track() {
 }
 
 #[test]
+fn new_playlist_renames_the_track_and_it_stays_the_reference() {
+    // Pro Tools names the track after its playlist: `Decca` becomes `Decca.01`.
+    let mut s = Sim::new(&["Decca_12.wav"], &["Decca", "Vla"], &["Decca", "Vla"]);
+    s.run_to(1000);
+    s.core.tracks(
+        vec!["Decca.01".into(), "Vla".into()],
+        vec!["Decca.01".into(), "Vla".into()],
+    );
+    assert_eq!(s.core.reference(), Some("Decca"));
+    s.poll();
+    let shown = s.shown();
+    assert_eq!(
+        (shown.take, shown.next),
+        (Some(12), Some(13)),
+        "old playlist counts"
+    );
+    assert!(shown.warnings.is_empty(), "{:?}", shown.warnings);
+    let r = s.take(&["Decca.01_13.wav"], 2000);
+    assert_eq!((r.take, r.fallback, r.no_file), (Some(13), false, false));
+    // Back to the first playlist: still the same track.
+    s.core
+        .tracks(vec!["Decca".into(), "Vla".into()], vec!["Decca".into()]);
+    s.poll();
+    assert_eq!(s.shown().next, Some(14));
+}
+
+#[test]
+fn playlist_lanes_are_one_track() {
+    // Playlist lanes shown: PTSL lists the playlists as unarmed tracks next to the track.
+    let mut s = Sim::new(
+        &["Vla.01_01.wav", "Vla.04_04.wav"],
+        &["Vla.05", "Vla", "Vla.01", "Vla.04"],
+        &["Vla.05"],
+    );
+    s.core.set_reference(Some("Vla".into()));
+    s.run_to(1000);
+    let shown = s.shown();
+    assert!(shown.warnings.is_empty(), "{:?}", shown.warnings);
+    assert_eq!(shown.next, Some(5));
+    let r = s.take(&["Vla.05_05.wav"], 2000);
+    assert_eq!((r.take, r.fallback, r.no_file), (Some(5), false, false));
+    assert!(r.mismatch.is_empty());
+    // Choosing a lane by its playlist name is the same track.
+    s.core.set_reference(Some("Vla.03".into()));
+    assert_eq!(s.core.reference(), Some("Vla"));
+    assert_eq!(
+        tb_core::playlist_family("Mic.1"),
+        "Mic.1",
+        "one digit is a name"
+    );
+}
+
+#[test]
 fn unarmed_reference_uses_other_armed_tracks_and_says_so() {
     let mut s = Sim::new(&["Decca_08.wav", "Vla_03.wav"], &["Decca", "Vla"], &["Vla"]);
+    // Between takes the reference track's own number stays, with the warning.
     let between = s.shown();
     assert_eq!(between.warnings, vec![Warning::ReferenceNotArmed]);
-    assert_eq!((between.take, between.fallback), (Some(3), true));
+    assert_eq!((between.take, between.fallback), (Some(8), false));
     s.run_to(1000);
     s.rec_on();
     let p = s.shown();
@@ -371,6 +433,11 @@ fn unarmed_reference_uses_other_armed_tracks_and_says_so() {
     let r = s.finalize(90_000);
     assert_eq!(r.take, Some(4));
     assert!(r.fallback && r.no_file);
+    assert_eq!(
+        s.shown().take,
+        Some(8),
+        "back to the reference number after the take"
+    );
 }
 
 #[test]
@@ -499,7 +566,7 @@ fn reference_change_applies_from_the_next_take() {
 #[test]
 fn no_reference_track_is_a_warning() {
     let mut s = Sim::standard();
-    s.core.set_reference(None);
+    s.core.set_reference(Some("Gone".into()));
     let d = s.shown();
     assert_eq!(d.warnings, vec![Warning::NoReferenceTrack]);
     assert!(d.fallback);
@@ -723,4 +790,28 @@ fn end_all_logs_takes_that_wait_or_still_record() {
         .map(|seq| s.core.finalize(seq).unwrap().take)
         .collect();
     assert_eq!(takes, vec![Some(9), Some(10)]);
+}
+
+#[test]
+fn first_armed_track_becomes_the_reference() {
+    let mut core = Core::new(0);
+    core.session_opened(TcRate::integer(25), &[]);
+    core.tracks(
+        vec!["Click".into(), "Decca L".into(), "Vn1".into()],
+        vec!["Vn1".into(), "Decca L".into()],
+    );
+    assert_eq!(core.reference(), Some("Decca L"));
+    // Arming changes later never move it.
+    core.tracks(
+        vec!["Click".into(), "Decca L".into(), "Vn1".into()],
+        vec!["Vn1".into()],
+    );
+    assert_eq!(core.reference(), Some("Decca L"));
+}
+
+#[test]
+fn first_track_becomes_the_reference_when_nothing_is_armed() {
+    let mut core = Core::new(0);
+    core.tracks(vec!["Click".into(), "Vn1".into()], vec![]);
+    assert_eq!(core.reference(), Some("Click"));
 }

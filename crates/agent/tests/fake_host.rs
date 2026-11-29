@@ -53,6 +53,10 @@ impl Host for FakeHost {
         Ok(false)
     }
 
+    async fn cursor(&self) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
     async fn media_info(&self, _file_name: String) -> Result<Option<MediaInfo>, String> {
         Ok(None)
     }
@@ -62,6 +66,7 @@ struct Harness {
     host: FakeHost,
     audio: PathBuf,
     rx: mpsc::UnboundedReceiver<AgentEvent>,
+    controls: mpsc::UnboundedSender<agent::Control>,
     stop: Option<oneshot::Sender<()>>,
     run: tokio::task::JoinHandle<Vec<TakeRecord>>,
 }
@@ -95,6 +100,7 @@ impl Harness {
         })));
         let (tx, rx) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
+        let (controls, control_rx) = mpsc::unbounded_channel();
         let run = tokio::spawn(agent::run(
             host.clone(),
             Options {
@@ -102,6 +108,7 @@ impl Harness {
                 interval: Duration::from_millis(50),
             },
             tx,
+            control_rx,
             async {
                 let _ = stopped.await;
             },
@@ -110,6 +117,7 @@ impl Harness {
             host,
             audio,
             rx,
+            controls,
             stop: Some(stop),
             run,
         }
@@ -268,4 +276,44 @@ async fn shutdown_right_after_a_stop_still_logs_the_take() {
     let records = h.finish().await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].take, Some(9));
+}
+
+#[tokio::test]
+async fn no_open_session_says_so() {
+    let mut h = Harness::start("nosession", &[]).await;
+    h.host.0.lock().unwrap().session = None;
+    // The harness opened a session; close it and expect the message.
+    h.wait_display(5.0, |d| {
+        d.status == Status::Message(tb_core::MSG_NO_SESSION)
+    })
+    .await;
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn app_can_change_the_reference_track() {
+    let mut h = Harness::start("reference", &["Decca_08.wav", "Vla_03.wav"]).await;
+    h.wait(5.0, |e| match e {
+        AgentEvent::Reference(Some(r)) if r == "Decca" => Some(()),
+        _ => None,
+    })
+    .await;
+    h.wait(5.0, |e| match e {
+        AgentEvent::Tracks(t) if t.len() == 2 => Some(()),
+        _ => None,
+    })
+    .await;
+    h.controls
+        .send(agent::Control::SetReference("Vla".into()))
+        .unwrap();
+    h.wait(5.0, |e| match e {
+        AgentEvent::Reference(Some(r)) if r == "Vla" => Some(()),
+        _ => None,
+    })
+    .await;
+    let d = h
+        .wait_display(3.0, |d| shown_take(d).is_some_and(|(_, t)| t == Some(3)))
+        .await;
+    assert_eq!(d.shown.unwrap().next, Some(4));
+    h.finish().await;
 }

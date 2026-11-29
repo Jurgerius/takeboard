@@ -5,9 +5,9 @@
 //! Pro Tools. The rules come from the bible and the phase 1 report:
 //!
 //! - The take number is the suffix of the newest file on the reference track (CLAUDE.md,
-//!   rule 4), judged by birth time. Deleting that file does not change it, because Pro Tools
-//!   never reuses a
-//!   number. A playlist (`Vn1.01`) belongs to its track (`Vn1`).
+//!   rule 4), judged by birth time. When that file is removed (Undo after recording), the
+//!   newest file still there gives the number again, because Pro Tools then reuses the
+//!   number (decision of 29 Nov 2026). A playlist (`Vn1.01`) belongs to its track (`Vn1`).
 //! - REC is shown only while the last valid transport answer says recording. An answer older
 //!   than [`STALE_AFTER_MS`] makes the state unknown: the display dims with no number, REC or
 //!   text, and shows text after [`TEXT_AFTER_MS`] (CLAUDE.md, rule 1).
@@ -15,6 +15,8 @@
 //!   before that REC and no later than the end of the pass. This covers the cue phase (the
 //!   file appears before `Recording` is reported) and QuickPunch (the file appears at Play).
 //! - In QuickPunch several punch-ins in one Play pass are one take with one log entry.
+
+pub mod log;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,6 +80,9 @@ pub struct Shown {
     pub next: Option<u32>,
     /// When the current REC (punch) started, for the running time.
     pub rec_since: Option<Ms>,
+    /// When the take being recorded started (its first punch-in): the same for every
+    /// punch-in of a QuickPunch pass, and the take's `recorded_at` in the log.
+    pub take_started: Option<Ms>,
     pub warnings: Vec<Warning>,
 }
 
@@ -184,6 +189,8 @@ struct KnownFile {
     /// Found at session open with a header Pro Tools has not finished yet: the take being
     /// recorded when the agent started.
     being_recorded: bool,
+    /// Removed from disk but kept because a take not yet logged lists it.
+    gone: bool,
 }
 
 /// A take file already in Audio Files when the session is opened.
@@ -272,8 +279,8 @@ pub struct Core {
     last_stopped: Option<Ms>,
     tracks: Option<Tracks>,
     quick_punch: bool,
-    /// Newest take file ever seen per raw track name in this session, as (birth, take).
-    /// Deleting the file does not remove it, so the number never goes back.
+    /// Newest take file per raw track name in this session, as (birth, take). When it is
+    /// removed, the newest file still there takes its place (Pro Tools reuses the number).
     ever: BTreeMap<String, (Option<Ms>, u32)>,
     known: BTreeMap<String, KnownFile>,
     /// Take files that appeared while no pass was running (cue phase before `Recording`).
@@ -310,7 +317,8 @@ impl Core {
 
     /// Reference track for the next take (a change never touches the take being recorded).
     pub fn set_reference(&mut self, track: Option<String>) {
-        self.reference = track;
+        // All playlists of a track are that one track (see [`playlist_family`]).
+        self.reference = track.map(|t| playlist_family(&t).to_string());
     }
 
     pub fn reference(&self) -> Option<&str> {
@@ -333,6 +341,7 @@ impl Core {
                         header: None,
                         birth: f.birth,
                         being_recorded: f.being_recorded,
+                        gone: false,
                     },
                 );
             }
@@ -376,9 +385,24 @@ impl Core {
     }
 
     /// Track names in the session and which of them are record-enabled.
+    /// `all` is in session order. Without a reference track the first armed track becomes the
+    /// reference (the first track when none is armed); see [`Core::reference`].
     pub fn tracks(&mut self, all: Vec<String>, armed: Vec<String>) {
-        let all: BTreeSet<String> = all.into_iter().collect();
-        let armed: BTreeSet<String> = armed.into_iter().collect();
+        if self.reference.is_none() {
+            self.reference = all
+                .iter()
+                .find(|t| armed.contains(t))
+                .or(all.first())
+                .map(|t| playlist_family(t).to_string());
+        }
+        // Pro Tools names a track after its current playlist (`Vla.05`) and, with playlist
+        // lanes shown, lists every playlist as a track of its own (`Vla`, `Vla.01`, …, not
+        // armed). They are one track: armed when any of them is.
+        let all: BTreeSet<String> = all.iter().map(|t| playlist_family(t).to_string()).collect();
+        let armed: BTreeSet<String> = armed
+            .iter()
+            .map(|t| playlist_family(t).to_string())
+            .collect();
         // A take that started before the first track list gets its snapshot now; later
         // arming changes never touch it.
         for run in self.run.iter_mut().chain(self.finishing.iter_mut()) {
@@ -449,6 +473,7 @@ impl Core {
                 header: None,
                 birth: Some(birth),
                 being_recorded: false,
+                gone: false,
             },
         );
     }
@@ -464,8 +489,31 @@ impl Core {
             .iter()
             .chain(self.finishing.iter())
             .any(|r| r.files.iter().any(|f| f == name));
-        if !in_take {
-            self.known.remove(name);
+        let track = if in_take {
+            self.known.get_mut(name).map(|k| {
+                k.gone = true;
+                k.track.clone()
+            })
+        } else {
+            self.known.remove(name).map(|k| k.track)
+        };
+        // Undo after recording removes the file and Pro Tools gives the next take the same
+        // number again: the newest file still on the track gives the number.
+        if let Some(track) = track {
+            let newest = self
+                .known
+                .values()
+                .filter(|k| k.track == track && !k.gone)
+                .map(|k| (k.birth, k.take))
+                .max();
+            match newest {
+                Some(e) => {
+                    self.ever.insert(track, e);
+                }
+                None => {
+                    self.ever.remove(&track);
+                }
+            }
         }
     }
 
@@ -566,18 +614,20 @@ impl Core {
                     fallback,
                     next: None,
                     rec_since: Some(since),
+                    take_started: Some(run.first_rec),
                     warnings,
                 }
             }
             open_or_none => {
                 // Between takes, or between punch-ins of a QuickPunch pass.
+                // The reference track's own number, also when it is not armed (decision of
+                // 29 Nov 2026); other tracks only when there is no usable reference at all.
                 let pass = open_or_none.or(self.finishing.last());
+                let missing = self.reference_missing();
                 let (take, fallback) = match pass.map(|r| self.take_of_run(r)) {
-                    Some((Some(t), fb)) => (Some(t), fb),
-                    _ => {
-                        let fb = self.reference_unusable(self.reference.as_deref());
-                        self.last_take(self.reference.as_deref(), fb)
-                    }
+                    Some((Some(t), false)) => (Some(t), false),
+                    Some((Some(t), true)) if missing => (Some(t), true),
+                    _ => self.last_take(self.reference.as_deref(), missing),
                 };
                 Shown {
                     rec,
@@ -586,6 +636,7 @@ impl Core {
                     fallback,
                     next: Some(take.map_or(1, |t| t + 1)),
                     rec_since: None,
+                    take_started: None,
                     warnings,
                 }
             }
@@ -616,22 +667,10 @@ impl Core {
         *e = (*e).max((birth, take));
     }
 
-    /// Track a file name belongs to: `Vn1.01` (a playlist) belongs to `Vn1`.
+    /// Track a file name belongs to: all playlists of a track (`Vn1`, `Vn1.01`, `Vn1.02`)
+    /// are that one track.
     fn base_track(&self, track: &str) -> String {
-        let strip = || {
-            track
-                .rsplit_once('.')
-                .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                .map(|(b, _)| b)
-        };
-        match &self.tracks {
-            Some(t) if t.all.contains(track) => track.to_string(),
-            Some(t) => strip()
-                .filter(|b| t.all.contains(*b))
-                .unwrap_or(track)
-                .to_string(),
-            None => strip().unwrap_or(track).to_string(),
-        }
+        playlist_family(track).to_string()
     }
 
     /// Take of the newest file on `track` (all its playlists).
@@ -649,6 +688,15 @@ impl Core {
             .as_ref()
             .map(|t| t.armed.iter().collect())
             .unwrap_or_default()
+    }
+
+    /// No reference track chosen, or it is not in the session.
+    fn reference_missing(&self) -> bool {
+        match (self.reference.as_deref(), &self.tracks) {
+            (None, _) => true,
+            (Some(r), Some(t)) => !t.all.contains(r),
+            (Some(_), None) => false,
+        }
     }
 
     /// The reference track cannot give the number (none chosen, missing, or not armed).
@@ -806,6 +854,7 @@ impl Core {
                     header: None,
                     birth: Some(birth),
                     being_recorded: false,
+                    gone: false,
                 },
             );
         }
@@ -861,4 +910,14 @@ impl Core {
             files,
         }
     }
+}
+
+/// Name of a track without its playlist number: `Vn1.01` -> `Vn1`. Pro Tools names a track
+/// after its current playlist (two or more digits), so `Vn1` and `Vn1.01` are the same track.
+/// A single digit (`Mic.1`) is part of the name.
+pub fn playlist_family(track: &str) -> &str {
+    track
+        .rsplit_once('.')
+        .filter(|(b, n)| !b.is_empty() && n.len() >= 2 && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(track, |(b, _)| b)
 }

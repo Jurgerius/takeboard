@@ -130,11 +130,19 @@ async fn main() -> anyhow::Result<()> {
                     rate = tc_rate;
                     println!("{}\n{}\n", clock(), take_block(&record, rate));
                 }
-                AgentEvent::Session(Some(dir)) => {
+                AgentEvent::Session(Some((dir, _))) => {
                     println!("{}  session open, watching {}", clock(), dir.display());
                 }
                 AgentEvent::Session(None) => println!("{}  session closed", clock()),
                 AgentEvent::Note(n) => println!("{}  {n}", clock()),
+                AgentEvent::FileRemoved(f) => println!("{}  file removed: {f}", clock()),
+                AgentEvent::Heartbeat => {}
+                AgentEvent::Reference(r) => println!(
+                    "{}  reference track: {}",
+                    clock(),
+                    r.as_deref().unwrap_or("(none)")
+                ),
+                AgentEvent::Tracks(_) | AgentEvent::Cursor(_) | AgentEvent::Playing(_) => {}
             }
         }
         rate
@@ -143,7 +151,8 @@ async fn main() -> anyhow::Result<()> {
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    let records = agent::run(host, options, tx, shutdown).await;
+    let (_controls, control_rx) = tokio::sync::mpsc::unbounded_channel();
+    let records = agent::run(host, options, tx, control_rx, shutdown).await;
     let rate = printer.await.unwrap_or(TcRate::integer(25));
 
     println!("\n==== take log of this run ({} takes)", records.len());
