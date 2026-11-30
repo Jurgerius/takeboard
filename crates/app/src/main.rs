@@ -871,8 +871,9 @@ fn web_display(shared: tauri::State<'_, Shared>) -> Result<WebDisplayView, Strin
 }
 
 /// Shows the take window again after it was closed.
-/// Writes the log as CSV next to it (`<session>/TakeBoard/`), shows the file in Finder and
-/// returns its path. The window knows the local time zone: `utc_offset_min` is the one now
+/// Writes the log as CSV into the Pro Tools session folder (next to the `.ptx`), shows the
+/// file in Finder and returns its path. When the log is in the app's data folder (session
+/// folder not writable), the CSV goes next to it. The window knows the local time zone: `utc_offset_min` is the one now
 /// (minutes east of UTC), `offsets` the one at each take's REC start (`recorded_at`), so
 /// summer and winter time stay right. A take the window has not seen yet gets today's.
 #[tauri::command]
@@ -891,7 +892,7 @@ fn export_csv(
         .setting(tb_core::log::keys::PROJECT)
         .map_err(|e| e.to_string())?;
     let session = state_view(&s).session.unwrap_or_default();
-    let dir = log.path().parent().ok_or("The log has no folder.")?;
+    let dir = export_dir(log).ok_or("The log has no folder.")?;
     let name = export::file_name(
         project.as_deref(),
         &session,
@@ -908,6 +909,16 @@ fn export_csv(
     .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
     reveal(&path);
     Ok(path.display().to_string())
+}
+
+/// The session folder for a log in `<session>/TakeBoard/`, else the log's own folder.
+fn export_dir(log: &TakeLog) -> Option<&Path> {
+    let dir = log.path().parent()?;
+    if log.in_session_folder() {
+        dir.parent()
+    } else {
+        Some(dir)
+    }
 }
 
 /// Shows the file in Finder (macOS); elsewhere the path is enough.
@@ -1155,6 +1166,17 @@ mod tests {
         // The next fresh one goes out with its own, later stamp.
         let next = heartbeat_due(&mut s, late, late).expect("fresh");
         assert!(next >= fresh.unwrap() + 400);
+    }
+
+    #[test]
+    fn csv_goes_next_to_the_session_file() {
+        let tmp = std::env::temp_dir().join(format!("tb-export-{}", std::process::id()));
+        let session = tmp.join("Dvorak");
+        std::fs::create_dir_all(&session).unwrap();
+        let log = TakeLog::open(&session, &tmp.join("cache"), "x").unwrap();
+        assert_eq!(export_dir(&log), Some(session.as_path()));
+        drop(log);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     fn rec_display(since: i64) -> Display {

@@ -18,13 +18,14 @@ Bible a `CLAUDE.md` jsou přepsané na „jen CSV“ (30. 11. 2026).
 | Navíc: export CSV (Juraj, 30. 11. 2026: „nech jen CSV, PDF a Excel ne“) | hotovo, viz níže |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (137 testů).
+jsou čisté (138 testů).
 
 ### Export CSV
 
-- Tlačítko **Export CSV** v patičce okna logu (Excel a PDF zmizely). Soubor se uloží vedle
-  logu do `<session>/TakeBoard/` (nebo do dat appky, když složka session nejde zapsat)
-  a ukáže se ve Finderu. Pod tlačítkem je jméno uloženého souboru, při chybě její text.
+- Tlačítko **Export CSV** v patičce okna logu (Excel a PDF zmizely). Soubor se uloží do
+  složky session Pro Tools vedle `.ptx` (Juraj, 30. 11. 2026: podsložka `TakeBoard`
+  vypadala jako složka appky) a ukáže se ve Finderu. Když složka session nejde zapsat
+  a log je v datech appky, uloží se vedle logu. Pod tlačítkem je jméno uloženého souboru, při chybě její text.
 - Název podle bible: `<projekt>_<session>_<YYYY-MM-DD>_takes.csv`. Projekt zatím nejde
   v appce nastavit, takže je `<session>_<datum>_takes.csv`. Další export téhož dne soubor
   přepíše (je to vždy celý log).
@@ -161,6 +162,9 @@ Nic se neinstalovalo do systému. `cargo bloat` se nepoužil (není nainstalovan
 - **CSV v českém Excelu:** český Excel čeká středník. CSV s čárkou otevře dvojklikem do
   jednoho sloupce; správně ho načte Data → Z textu/CSV, Numbers ho otevře rovnou. Kdyby to
   vadilo, dá se přepnout na středník (pak ale délku zapsat s desetinnou čárkou).
+- **Export po zavření Pro Tools:** bez otevřené session je tlačítko šedé (log je zavřený).
+  Na konci dne je potřeba exportovat před zavřením session. Dá se doplnit export
+  poslední session.
 - Ve fázi 3 otevřené body trvají (zabití appky během REC, session, která nezačíná v nule,
   globální zkratka, provizorní ikona, ruční Delete, posun při změně reference).
 - Návrh na později, ne v kódu: když chce jen iPad (bez oken na Macu), dá se okno Take
