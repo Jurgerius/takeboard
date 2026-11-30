@@ -1,9 +1,11 @@
 #!/bin/sh
-# Builds TakeBoard.app (universal: Apple Silicon and Intel) and a DMG to install it from.
-# Uses only Cargo and tools that come with macOS (lipo, codesign, hdiutil); no tauri-cli.
+# Builds TakeBoard.app and a DMG to install it from, one per Mac type (a universal app
+# would make each download twice as big):
 #
-#   scripts/build-dmg.sh        ->  target/dmg/TakeBoard-<version>.dmg
+#   scripts/build-dmg.sh  ->  target/dmg/TakeBoard-<version>-apple-silicon.dmg
+#                             target/dmg/TakeBoard-<version>-intel.dmg
 #
+# Uses only Cargo and tools that come with macOS (codesign, hdiutil); no tauri-cli.
 # The app is signed ad hoc, not with an Apple Developer ID and not notarised: on another
 # Mac, the first start needs right click → Open (or System Settings → Privacy & Security
 # → Open Anyway).
@@ -15,21 +17,20 @@ BIN=takeboard
 ID=cz.takeboard.app
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 OUT=target/dmg
-APP="$OUT/$NAME.app"
-DMG="$OUT/$NAME-$VERSION.dmg"
-
-for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  cargo build --release -p app --features custom-protocol --target "$t"
-done
 
 rm -rf "$OUT"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-lipo -create -output "$APP/Contents/MacOS/$BIN" \
-  "target/aarch64-apple-darwin/release/$BIN" \
-  "target/x86_64-apple-darwin/release/$BIN"
-cp crates/app/icons/icon.icns "$APP/Contents/Resources/icon.icns"
+mkdir -p "$OUT"
 
-cat > "$APP/Contents/Info.plist" <<PLIST
+# dmg <rust target> <name suffix>
+dmg() {
+  cargo build --release -p app --features custom-protocol --target "$1"
+
+  work="$OUT/$2"
+  app="$work/$NAME.app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  cp "target/$1/release/$BIN" "$app/Contents/MacOS/$BIN"
+  cp crates/app/icons/icon.icns "$app/Contents/Resources/icon.icns"
+  cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -51,16 +52,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+  codesign --force --sign - "$app"
 
-codesign --force --sign - "$APP"
+  # The app and a link to Applications to drag it onto. LZMA (ULMO, macOS 10.15+) is about
+  # 30 % smaller than the default zlib.
+  ln -s /Applications "$work/Applications"
+  hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$work" -fs HFS+ -format ULMO \
+    -ov "$OUT/$NAME-$VERSION-$2.dmg"
+  rm -rf "$work"
+  echo "$OUT/$NAME-$VERSION-$2.dmg"
+}
 
-# The DMG: the app and a link to Applications to drag it onto. LZMA (ULMO, macOS 10.15+)
-# is about 30 % smaller than the default zlib.
-STAGE="$OUT/stage"
-mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
-ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$STAGE" -fs HFS+ -format ULMO -ov "$DMG"
-rm -rf "$STAGE"
-
-echo "$DMG"
+dmg aarch64-apple-darwin apple-silicon
+dmg x86_64-apple-darwin intel
