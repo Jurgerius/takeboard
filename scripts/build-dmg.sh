@@ -54,12 +54,13 @@ PLIST
 
 codesign --force --sign - "$APP"
 
-# The DMG: the app and a link to Applications to drag it onto.
+# The DMG: the app and a link to Applications to drag it onto. LZMA (ULMO, macOS 10.15+)
+# is about 30 % smaller than the default zlib.
 STAGE="$OUT/stage"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$STAGE" -fs HFS+ -format ULMO -ov "$DMG"
 rm -rf "$STAGE"
 
 echo "$DMG"

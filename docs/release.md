@@ -17,5 +17,5 @@ a nástroje, které jsou v macOS (`lipo`, `codesign`, `hdiutil`); `tauri-cli` ne
   appka spustí rovnou.
 - Při prvním spuštění se macOS zeptá na přístup do lokální sítě (kvůli iPadům): povolit.
 
-Naměřeno 30. 11. 2026 (verze 0.1.0): DMG 7,3 MB, appka 16 MB (univerzální binárka, obě
-architektury).
+Naměřeno 30. 11. 2026 (verze 0.1.0): DMG 5,2 MB (komprese LZMA, se zlib 7,3 MB), appka
+16 MB (univerzální binárka, obě architektury).
