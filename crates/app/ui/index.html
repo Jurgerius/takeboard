@@ -58,14 +58,25 @@
     <div class="empty" id="empty">No takes yet.</div>
   </div>
 
+  <div class="web-panel" id="web-panel" hidden>
+    <div class="web-qr" id="web-qr"></div>
+    <div class="web-text">
+      <div class="web-url" id="web-url"></div>
+      <div class="muted" id="web-ip"></div>
+      <div class="muted">Scan with the iPad camera or type the address in Safari.<br>
+        Add <code>?mode=number</code> for a screen with the number only.</div>
+      <div class="muted">On the first start macOS asks to allow TakeBoard in the local network.</div>
+    </div>
+  </div>
+
   <footer>
     <label><input type="checkbox" id="on-top"> Take window always on top</label>
     <button type="button" id="show-take">Show take window</button>
+    <button type="button" id="web-show" title="Show the address and QR code for iPads">iPad display</button>
     <span class="spacer"></span>
     <span class="muted" id="log-path"></span>
-    <button type="button" disabled title="Phase 5">Export CSV</button>
-    <button type="button" disabled title="Phase 5">Export Excel</button>
-    <button type="button" disabled title="Phase 5">Export PDF</button>
+    <span class="muted" id="export-status"></span>
+    <button type="button" id="export-csv" disabled title="Save the log as CSV in the session folder (hidden takes are left out)">Export CSV</button>
   </footer>
 
   <script src="common.js"></script>

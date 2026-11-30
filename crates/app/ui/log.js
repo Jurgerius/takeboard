@@ -57,6 +57,7 @@ function render(state) {
   note.hidden = !state.note;
   note.textContent = state.note || "";
   document.getElementById("on-top").checked = state.on_top;
+  document.getElementById("export-csv").disabled = !state.log_path;
   document.getElementById("log-path").textContent = state.log_path
     ? (state.log_in_session ? "Log: session folder" : "Log: app data (session folder not writable)")
     : "";
@@ -186,3 +187,36 @@ document.addEventListener("keydown", (e) => {
 });
 
 subscribe(render);
+
+// Web display for iPads: address and QR code (shown on demand).
+document.getElementById("web-show").addEventListener("click", async () => {
+  const panel = document.getElementById("web-panel");
+  if (!panel.hidden) {
+    panel.hidden = true;
+    return;
+  }
+  try {
+    const w = await invoke("web_display");
+    document.getElementById("web-qr").innerHTML = w.qr_svg;
+    document.getElementById("web-url").textContent = w.url;
+    document.getElementById("web-ip").textContent = w.ip_url && w.ip_url !== w.url ? `or ${w.ip_url}` : "";
+  } catch (e) {
+    document.getElementById("web-qr").innerHTML = "";
+    document.getElementById("web-url").textContent = String(e);
+    document.getElementById("web-ip").textContent = "";
+  }
+  panel.hidden = false;
+});
+
+// CSV export: saved next to the log in the session folder and shown in Finder.
+document.getElementById("export-csv").addEventListener("click", async () => {
+  const status = document.getElementById("export-status");
+  try {
+    const path = await invoke("export_csv", { utcOffsetMin: -new Date().getTimezoneOffset() });
+    status.textContent = `Saved ${path.split("/").pop()}`;
+    status.title = path;
+  } catch (e) {
+    status.textContent = String(e);
+    status.title = "";
+  }
+});

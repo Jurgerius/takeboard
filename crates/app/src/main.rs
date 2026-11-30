@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent::{AgentEvent, Control, Options, PtslHost, TrackInfo};
 use ptsl::ClientConfig;
@@ -42,6 +42,10 @@ struct AppState {
     rec_labels: Vec<(i64, Label, i64)>,
     /// Added to file take numbers on the board ("count on from 100"); stored per session.
     offset: i64,
+    /// Web display for iPads (`None` until it listens, or when no port was free).
+    web: Option<server::Server>,
+    /// Last heartbeat passed on to the windows and the web display.
+    last_alive: Option<Instant>,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -80,6 +84,8 @@ struct TakeView {
     movement: String,
     bars: String,
     hidden: bool,
+    /// Its file on the reference track is gone (Undo).
+    deleted: bool,
     notes: Vec<String>,
     recorded_at: i64,
 }
@@ -207,26 +213,7 @@ fn apply_offset(v: &mut DisplayView, s: &AppState, logged: &[LoggedTake]) {
 
 fn take_view(t: &LoggedTake) -> TakeView {
     let r = &t.record;
-    let mut notes = Vec::new();
-    if t.deleted {
-        notes.push("file deleted (undo?)".to_string());
-    }
-    if t.recovered {
-        notes.push("recovered after restart".to_string());
-    }
-    if r.no_file {
-        notes.push("no file on reference track".to_string());
-    }
-    if r.fallback {
-        notes.push("number from other tracks".to_string());
-    }
-    if r.punches > 1 {
-        notes.push(format!("{} punch-ins", r.punches));
-    }
-    if !r.mismatch.is_empty() {
-        let m: Vec<String> = r.mismatch.iter().map(|(t, n)| format!("{t} {n}")).collect();
-        notes.push(format!("other numbers: {}", m.join(", ")));
-    }
+    let notes = t.notes();
     let (take, file_take) = board(r.take, t.offset);
     TakeView {
         id: t.id,
@@ -239,6 +226,7 @@ fn take_view(t: &LoggedTake) -> TakeView {
         movement: t.label.movement.clone(),
         bars: t.label.bars.clone(),
         hidden: t.hidden,
+        deleted: t.deleted,
         notes,
         recorded_at: r.recorded_at,
     }
@@ -318,8 +306,82 @@ fn state_view(s: &AppState) -> StateView {
     }
 }
 
+/// What the web display gets: the live display and the last takes, nothing to edit.
+#[derive(Serialize)]
+struct WebView<'a> {
+    session: Option<&'a str>,
+    reference: Option<&'a str>,
+    label: &'a LabelView,
+    display: &'a DisplayView,
+    playing: bool,
+    cursor: Option<&'a CursorView>,
+    takes: Vec<WebTake<'a>>,
+}
+
+#[derive(Serialize)]
+struct WebTake<'a> {
+    take: Option<u32>,
+    file_take: Option<u32>,
+    duration: Option<f64>,
+    work: &'a str,
+    movement: &'a str,
+    bars: &'a str,
+    notes: &'a [String],
+}
+
+/// Takes on the web display (bible: the last 10). Hidden and undone takes are left out.
+const WEB_TAKES: usize = 10;
+
+fn web_view(v: &StateView) -> WebView<'_> {
+    WebView {
+        session: v.session.as_deref(),
+        reference: v.reference.as_deref(),
+        label: &v.label,
+        display: &v.display,
+        playing: v.playing,
+        cursor: v.cursor.as_ref(),
+        takes: v
+            .takes
+            .iter()
+            .filter(|t| !t.hidden && !t.deleted)
+            .take(WEB_TAKES)
+            .map(|t| WebTake {
+                take: t.take,
+                file_take: t.file_take,
+                duration: t.duration,
+                work: &t.work,
+                movement: &t.movement,
+                bars: &t.bars,
+                notes: &t.notes,
+            })
+            .collect(),
+    }
+}
+
 fn publish(app: &tauri::AppHandle, s: &AppState) {
-    let _ = app.emit("state", state_view(s));
+    let v = state_view(s);
+    if let Some(web) = &s.web
+        && let Ok(json) = serde_json::to_string(&web_view(&v))
+    {
+        web.publish(json);
+    }
+    let _ = app.emit("state", v);
+}
+
+/// Heartbeats go on at most every [`ALIVE_EVERY`]: often enough for the 300 ms limit,
+/// half the work of the agent's 50 ms tick.
+const ALIVE_EVERY: Duration = Duration::from_millis(90);
+
+fn on_heartbeat(app: &tauri::AppHandle, s: &mut AppState) {
+    let now = Instant::now();
+    if s.last_alive.is_some_and(|t| now - t < ALIVE_EVERY) {
+        return;
+    }
+    s.last_alive = Some(now);
+    let _ = app.emit("alive", ());
+    if let Some(web) = &s.web {
+        web.alive();
+    }
 }
 
 // ---- agent events -------------------------------------------------------------------
@@ -572,7 +634,7 @@ fn on_agent_event(app: &tauri::AppHandle, shared: &Shared, ev: AgentEvent) {
     match ev {
         // The windows dim when these stop (agent or event delivery stuck, rule 1).
         AgentEvent::Heartbeat => {
-            let _ = app.emit("alive", ());
+            on_heartbeat(app, &mut s);
             return;
         }
         AgentEvent::Display(d) => on_display(&mut s, d),
@@ -733,7 +795,100 @@ fn set_on_top(
     })
 }
 
+#[derive(Serialize)]
+struct WebDisplayView {
+    /// `http://<name>.local:<port>/`, or the IP address when the name is not known.
+    url: String,
+    /// `http://<ip>:<port>/` when the network has an address.
+    ip_url: Option<String>,
+    /// QR code of `url` as SVG.
+    qr_svg: String,
+}
+
+/// Bonjour name of this Mac (`<name>.local` reaches it from an iPad).
+fn local_host_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "LocalHostName"])
+            .output()
+            .ok()?;
+        let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (out.status.success() && !name.is_empty()).then_some(name)
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Address of the web display and its QR code for the log window.
+#[tauri::command]
+fn web_display(shared: tauri::State<'_, Shared>) -> Result<WebDisplayView, String> {
+    let port = {
+        let s = shared.lock().map_err(|e| e.to_string())?;
+        s.web.as_ref().ok_or("web display is not running")?.port()
+    };
+    let ip_url = server::local_ip().map(|ip| format!("http://{ip}:{port}/"));
+    let url = local_host_name()
+        .map(|n| format!("http://{n}.local:{port}/"))
+        .or_else(|| ip_url.clone())
+        .ok_or("no network")?;
+    let qr = qrcode::QrCode::new(url.as_bytes()).map_err(|e| e.to_string())?;
+    let qr_svg = qr
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(180, 180)
+        .dark_color(qrcode::render::svg::Color("#000000"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build();
+    Ok(WebDisplayView {
+        url,
+        ip_url,
+        qr_svg,
+    })
+}
+
 /// Shows the take window again after it was closed.
+/// Writes the log as CSV next to it (`<session>/TakeBoard/`), shows the file in Finder and
+/// returns its path. `utc_offset_min`: the local time zone from the window (minutes east).
+#[tauri::command]
+fn export_csv(shared: tauri::State<'_, Shared>, utc_offset_min: i32) -> Result<String, String> {
+    let s = shared.lock().map_err(|e| e.to_string())?;
+    let log = s
+        .log
+        .as_ref()
+        .ok_or("No session open: nothing to export.")?;
+    let takes = log.takes().map_err(|e| e.to_string())?;
+    let project = log
+        .setting(tb_core::log::keys::PROJECT)
+        .map_err(|e| e.to_string())?;
+    let session = state_view(&s).session.unwrap_or_default();
+    let dir = log.path().parent().ok_or("The log has no folder.")?;
+    let name = export::file_name(
+        project.as_deref(),
+        &session,
+        agent::now_ms(),
+        utc_offset_min,
+    );
+    let path = dir.join(name);
+    std::fs::write(&path, export::csv(&takes, utc_offset_min))
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+    reveal(&path);
+    Ok(path.display().to_string())
+}
+
+/// Shows the file in Finder (macOS); elsewhere the path is enough.
+fn reveal(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    if let Err(e) = std::process::Command::new("open")
+        .arg("-R")
+        .arg(path)
+        .spawn()
+    {
+        tracing::warn!("cannot show {} in Finder: {e}", path.display());
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+}
+
 #[tauri::command]
 fn show_take_window(app: tauri::AppHandle) -> Result<(), String> {
     match app.get_webview_window("take") {
@@ -759,7 +914,9 @@ fn main() {
             set_hidden,
             set_next_take,
             set_on_top,
-            show_take_window
+            show_take_window,
+            web_display,
+            export_csv
         ])
         .setup(move |app| {
             let cache_dir = app
@@ -784,6 +941,8 @@ fn main() {
                 playing: false,
                 rec_labels: Vec::new(),
                 offset: 0,
+                web: None,
+                last_alive: None,
             }));
             app.manage(shared.clone());
 
@@ -807,6 +966,17 @@ fn main() {
                     interval: Duration::from_millis(100),
                 };
                 agent::run(host, options, tx, control_rx, std::future::pending()).await;
+            });
+            let (web_app, web_shared) = (handle.clone(), shared.clone());
+            tauri::async_runtime::spawn(async move {
+                match server::Server::start(server::DEFAULT_PORT).await {
+                    Ok(web) => {
+                        let mut s = web_shared.lock().expect("state lock");
+                        s.web = Some(web);
+                        publish(&web_app, &s);
+                    }
+                    Err(e) => tracing::warn!("web display: no free port: {e}"),
+                }
             });
             tauri::async_runtime::spawn(async move {
                 while let Some(ev) = rx.recv().await {
@@ -884,7 +1054,51 @@ mod tests {
             playing: false,
             rec_labels: Vec::new(),
             offset: 0,
+            web: None,
+            last_alive: None,
         }
+    }
+
+    #[test]
+    fn web_display_gets_the_last_ten_shown_takes_and_no_unverified_number() {
+        let mut takes: Vec<LoggedTake> = (1..=14).map(|n| logged(n, n as u32, 0, 48_000)).collect();
+        takes[13].hidden = true;
+        takes[12].deleted = true;
+        let views: Vec<TakeView> = takes.iter().rev().map(take_view).collect();
+        let v = StateView {
+            session: Some("Dvorak".into()),
+            log_path: Some("/secret/path".into()),
+            log_in_session: true,
+            tracks: Vec::new(),
+            reference: Some("Vla".into()),
+            label: LabelView {
+                work: "Dvořák 9".into(),
+                movement: "II".into(),
+                bars: String::new(),
+            },
+            takes: views,
+            display: display_view(None),
+            on_top: true,
+            note: None,
+            cursor: None,
+            playing: false,
+            offset: 0,
+        };
+        let w = web_view(&v);
+        let numbers: Vec<Option<u32>> = w.takes.iter().map(|t| t.take).collect();
+        assert_eq!(numbers, (3..=12).rev().map(Some).collect::<Vec<_>>());
+        let json = serde_json::to_value(&w).unwrap();
+        assert_eq!(json["display"]["status"], "dimmed");
+        assert_eq!(json["display"]["take"], serde_json::Value::Null);
+        assert_eq!(json["display"]["rec"], false);
+        assert_eq!(json["label"]["work"], "Dvořák 9");
+        // Only what the display shows: no log path, no tracks, no TC.
+        assert!(json.get("log_path").is_none() && json.get("tracks").is_none());
+        let take = &json["takes"][0];
+        for key in ["take", "duration", "work", "movement", "bars", "notes"] {
+            assert!(take.get(key).is_some(), "{key}");
+        }
+        assert!(take.get("tc_start").is_none() && take.get("tc_end").is_none());
     }
 
     fn rec_display(since: i64) -> Display {

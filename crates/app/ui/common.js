@@ -45,7 +45,7 @@ function subscribe(render) {
     const age = performance.now() - lastAlive;
     const now = age > TEXT_AFTER_MS ? "text" : age > STALE_AFTER_MS ? "dimmed" : "ok";
     if (now !== shown) show();
-  }, 50);
+  }, 100);
 }
 
 function elapsed(since) {

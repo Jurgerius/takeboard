@@ -65,6 +65,37 @@ impl LoggedTake {
     pub fn board_take(&self) -> Option<u32> {
         self.record.take.and_then(|t| with_offset(t, self.offset))
     }
+
+    /// The file's take number when the board shows a different one (offset), else `None`.
+    pub fn file_take(&self) -> Option<u32> {
+        self.record.take.filter(|_| self.offset != 0)
+    }
+
+    /// Automatic notes shown in the log and written to exports.
+    pub fn notes(&self) -> Vec<String> {
+        let r = &self.record;
+        let mut notes = Vec::new();
+        if self.deleted {
+            notes.push("file deleted (undo?)".to_string());
+        }
+        if self.recovered {
+            notes.push("recovered after restart".to_string());
+        }
+        if r.no_file {
+            notes.push("no file on reference track".to_string());
+        }
+        if r.fallback {
+            notes.push("number from other tracks".to_string());
+        }
+        if r.punches > 1 {
+            notes.push(format!("{} punch-ins", r.punches));
+        }
+        if !r.mismatch.is_empty() {
+            let m: Vec<String> = r.mismatch.iter().map(|(t, n)| format!("{t} {n}")).collect();
+            notes.push(format!("other numbers: {}", m.join(", ")));
+        }
+        notes
+    }
 }
 
 /// A file take number moved by the session's offset ("count on from 100" while Pro Tools

@@ -15,6 +15,7 @@ struct FakeState {
     delay: Duration,
     session: Option<SessionInfo>,
     tracks: Vec<TrackInfo>,
+    cursor_calls: u32,
 }
 
 #[derive(Clone)]
@@ -54,6 +55,7 @@ impl Host for FakeHost {
     }
 
     async fn cursor(&self) -> Result<Option<u64>, String> {
+        self.0.lock().unwrap().cursor_calls += 1;
         Ok(None)
     }
 
@@ -97,6 +99,7 @@ impl Harness {
                     armed: true,
                 },
             ],
+            cursor_calls: 0,
         })));
         let (tx, rx) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel();
@@ -315,5 +318,28 @@ async fn app_can_change_the_reference_track() {
         .wait_display(3.0, |d| shown_take(d).is_some_and(|(_, t)| t == Some(3)))
         .await;
     assert_eq!(d.shown.unwrap().next, Some(4));
+    h.finish().await;
+}
+
+#[tokio::test]
+async fn cursor_is_not_asked_while_recording() {
+    let mut h = Harness::start("cursor-rec", &[]).await;
+    h.host.set("TState_TransportRecording");
+    h.wait_display(2.0, |d| d.shown.as_ref().is_some_and(|s| s.rec))
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    h.host.0.lock().unwrap().cursor_calls = 0;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        h.host.0.lock().unwrap().cursor_calls,
+        0,
+        "no cursor requests during REC"
+    );
+    h.host.set("TState_TransportStopped");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        h.host.0.lock().unwrap().cursor_calls > 0,
+        "cursor asked again after REC"
+    );
     h.finish().await;
 }

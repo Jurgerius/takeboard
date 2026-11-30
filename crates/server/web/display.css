@@ -1,0 +1,98 @@
+:root {
+  --bg: #16171a;
+  --panel: #1f2125;
+  --line: #2e3137;
+  --text: #e9e9ec;
+  --muted: #8b8f98;
+  --rec: #d92b2b;
+  --play: #1f3a2a;
+  --warn: #e0a72e;
+  --dim: #3a3c41;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+main {
+  flex: 0 0 58%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 2vh 3vw;
+  text-align: center;
+}
+
+.number {
+  font-size: min(36vh, 40vw);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.number.provisional { opacity: 0.55; }
+.sub { font-size: min(5vh, 5vw); color: var(--muted); margin-top: 1vh; font-variant-numeric: tabular-nums; }
+.label { font-size: min(5vh, 5vw); margin-top: 1vh; }
+.message { font-size: min(6vh, 6vw); color: var(--muted); }
+.warn { font-size: min(3vh, 3.5vw); color: var(--warn); margin-top: 1vh; }
+
+body.rec main { background: var(--rec); }
+body.rec .sub, body.rec .label { color: #fff; }
+body.playing main { background: var(--play); }
+
+/* Rule 1: not verified = grey, no number, no REC, no text until the message comes. */
+body.dimmed main { background: var(--dim); }
+body.dimmed .number, body.dimmed .sub, body.dimmed .label, body.dimmed .warn { visibility: hidden; }
+body.dimmed #recent { opacity: 0.35; }
+
+#recent { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 0 3vw; }
+thead th { position: sticky; top: 0; background: var(--bg); }
+
+table { width: 100%; border-collapse: collapse; font-size: min(2.6vh, 3.4vw); font-variant-numeric: tabular-nums; }
+th { text-align: left; color: var(--muted); font-weight: 500; padding: 0.6em 0.5em; border-bottom: 1px solid var(--line); }
+td { padding: 0.45em 0.5em; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+td.num { font-weight: 700; }
+td.num .file { font-weight: 400; color: var(--muted); font-size: 0.8em; margin-left: 0.4em; }
+td.text { max-width: 22vw; }
+td.notes { max-width: 30vw; color: var(--muted); }
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 1.2em;
+  padding: 1.2vh 3vw;
+  font-size: min(2vh, 3vw);
+  color: var(--muted);
+}
+footer img { height: 1.4em; }
+.hint { margin-left: auto; color: var(--warn); }
+
+/* Number only (?mode=number), e.g. a second screen for the conductor. */
+body.number-only main { flex: 1; }
+body.number-only #recent, body.number-only footer, body.number-only .label,
+body.number-only .warn { display: none; }
+body.number-only .number { font-size: min(70vh, 60vw); }
+
+@media (orientation: portrait) {
+  main { flex-basis: 50%; }
+  .number { font-size: min(30vh, 55vw); }
+}

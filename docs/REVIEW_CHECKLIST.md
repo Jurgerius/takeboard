@@ -34,7 +34,10 @@ Projdi u každého PR všechny body. Každý problém nahlas se souborem a řád
 - [ ] Číslo záběru = přípona nejnovějšího souboru na referenční stopě. Markery se nečtou ani nevkládají.
 - [ ] Soubor se k záběru páruje podle času vzniku souboru (od posledního `Stopped` do konce průchodu),
       ne podle pořadí událostí. QuickPunch: víc punch-inů v jednom průchodu je jeden záběr.
-- [ ] Číslo nesmí klesnout, když soubor zmizí z disku (Clear / Delete).
+- [ ] Když zmizí nejnovější soubor referenční stopy (Undo), číslo se vrátí na nejnovější soubor, který
+      zbyl (rozhodnutí z fáze 3). Záběr v logu zůstane, označí se „file deleted (undo?)“ a skryje se.
+- [ ] Posun čísla záběru (offset): číslo ze jména souboru se ukazuje a loguje vedle („file 49“)
+      a nikdy se neztratí.
 - [ ] Playlist (`Vn1.01_14.wav`) patří ke stopě `Vn1`; interleaved i `.L` / `.R` názvy jsou pokryté.
 - [ ] Parser a BWF reader nepadají na neznámém nebo poškozeném souboru (0 B, nedopsaná hlavička, RF64).
 

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="theme-color" content="#16171a">
+  <title>TakeBoard</title>
+  <link rel="icon" href="favicon.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="display.css">
+</head>
+<body class="dimmed">
+  <main id="board">
+    <div class="number" id="number"></div>
+    <div class="sub" id="sub"></div>
+    <div class="label" id="label"></div>
+    <div class="message" id="message"></div>
+    <div class="warn" id="warnings"></div>
+  </main>
+  <section id="recent">
+    <table>
+      <thead><tr><th>Take</th><th>Length</th><th>Work</th><th>Movement</th><th>Bars</th><th>Notes</th></tr></thead>
+      <tbody id="takes"></tbody>
+    </table>
+  </section>
+  <footer>
+    <img src="wordmark.svg" alt="TakeBoard">
+    <span id="session"></span>
+    <span class="hint" id="hint" hidden>Keep the screen on: Settings → Display &amp; Brightness → Auto-Lock → Never</span>
+  </footer>
+  <script src="display.js"></script>
+</body>
+</html>

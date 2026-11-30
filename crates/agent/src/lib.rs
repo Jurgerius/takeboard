@@ -131,13 +131,22 @@ fn spawn_transport<H: Host>(host: H, interval: Duration, tx: mpsc::UnboundedSend
     });
 }
 
-fn spawn_cursor<H: Host>(host: H, events: mpsc::UnboundedSender<AgentEvent>) {
+/// While recording (or while REC is not verified) the cursor is not asked: the display shows
+/// the take being recorded, and Pro Tools gets fewer requests while it records.
+fn spawn_cursor<H: Host>(
+    host: H,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    recording: tokio::sync::watch::Receiver<bool>,
+) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(CURSOR_POLL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last: Option<Option<u64>> = None;
         loop {
             ticker.tick().await;
+            if *recording.borrow() {
+                continue;
+            }
             let pos = host.cursor().await.unwrap_or(None);
             if last != Some(pos) {
                 if events.send(AgentEvent::Cursor(pos)).is_err() {
@@ -193,7 +202,8 @@ pub async fn run<H: Host>(
     let (tx, mut rx) = mpsc::unbounded_channel();
     spawn_transport(host.clone(), options.interval, tx.clone());
     spawn_slow(host.clone(), tx);
-    spawn_cursor(host.clone(), events.clone());
+    let (recording_tx, recording_rx) = tokio::sync::watch::channel(false);
+    spawn_cursor(host.clone(), events.clone(), recording_rx);
 
     let mut prev_rec = RecState::Unknown;
     let mut last_ok: Option<Ms> = None;
@@ -232,6 +242,10 @@ pub async fn run<H: Host>(
                         RecState::NotRecording => Rec::NotRecording,
                         RecState::Unknown => Rec::Unknown,
                     };
+                    recording_tx.send_if_modified(|r| {
+                        let now = rec != Rec::NotRecording;
+                        std::mem::replace(r, now) != now
+                    });
                     core.transport(at, rec, state.is_stopped());
                     if state.is_playing() != playing {
                         playing = state.is_playing();
