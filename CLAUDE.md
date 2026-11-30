@@ -2,7 +2,7 @@
 
 Appka pro nahrávání klasické hudby v Pro Tools: ukazuje aktuální číslo záběru a stav REC
 v plovoucím okně na Macu a na iPadu v síti (webová stránka), vede log záběrů
-a exportuje ho do CSV / Excelu / PDF.
+a exportuje ho do CSV.
 
 Kompletní zadání (bible): https://claude.ai/artifact/Vwd4U8wS8J1nPLSvJU1Y2r
 Při nejasnosti platí bible. Když se s ní kód rozchází, řekni to a nic nevymýšlej.
@@ -75,12 +75,12 @@ Cíl: co nejstarší i nejnovější Pro Tools zároveň.
 | `agent` | běží u Pro Tools, spojuje `ptsl` a `watcher`, vysílá události (WebSocket) |
 | `tb-core` | logika záběrů, log v SQLite, nastavení session (`core` je v Rustu vyhrazené jméno) |
 | `server` | webový displej a WebSocket pro iPady |
-| `export` | CSV, Excel, PDF |
+| `export` | export CSV (Excel a PDF se nedělají) |
 | `app` | Tauri aplikace: plovoucí okno, log, nastavení |
 
 Crates zakládej postupně podle fází, ne všechny najednou.
 
 ## Knihovny (preferované)
 
-`tokio`, `tonic` + `prost`, `serde` / `serde_json`, `tracing`, `notify`, `rusqlite`, `axum`, `tauri`,
-`csv`, `rust_xlsxwriter`. Novou závislost přidej jen s krátkým zdůvodněním v reportu fáze.
+`tokio`, `tonic` + `prost`, `serde` / `serde_json`, `tracing`, `notify`, `rusqlite`, `axum`, `tauri`.
+CSV se píše bez knihovny. Novou závislost přidej jen s krátkým zdůvodněním v reportu fáze.

@@ -250,3 +250,19 @@ body.take.playing .take-sub { color: #8fd3a8; }
 
 tr.at-cursor td { background: rgba(63, 181, 107, 0.16); }
 tr.at-cursor td.num::before { content: "▶ "; color: var(--ok); font-size: 11px; }
+
+/* ---- web display address ---------------------------------------------------------- */
+
+.web-panel {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 13px;
+}
+.web-panel[hidden] { display: none; }
+.web-qr svg { display: block; width: 180px; height: 180px; border-radius: 6px; }
+.web-text { display: flex; flex-direction: column; gap: 8px; }
+.web-url { font-size: 18px; font-weight: 600; user-select: text; -webkit-user-select: text; }

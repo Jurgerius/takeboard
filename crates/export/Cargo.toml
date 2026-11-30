@@ -1,0 +1,14 @@
+[package]
+name = "export"
+description = "Exports of the take log (CSV)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

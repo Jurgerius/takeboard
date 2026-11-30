@@ -52,14 +52,19 @@ function tick() {
   const d = current.display;
   const sub = document.getElementById("sub");
   if (d.status !== "ok") {
-    sub.textContent = "";
+    setText(sub, "");
   } else if (document.body.classList.contains("playing")) {
-    sub.textContent = `Playing${file(current.cursor.file_take)}`;
+    setText(sub, `Playing${file(current.cursor.file_take)}`);
   } else if (d.rec) {
-    sub.textContent = `REC ${elapsed(d.rec_since)}${d.provisional ? " · provisional" : ""}${file(d.file_take)}`;
+    setText(sub, `REC ${elapsed(d.rec_since)}${d.provisional ? " · provisional" : ""}${file(d.file_take)}`);
   } else {
-    sub.textContent = d.next != null ? `Next: ${d.next}${file(d.file_next)}` : "";
+    setText(sub, d.next != null ? `Next: ${d.next}${file(d.file_next)}` : "");
   }
+}
+
+// Writes only a changed text, so the 250 ms tick redraws nothing between takes.
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
 }
 
 // The number in Pro Tools' file name when a take offset is used.
