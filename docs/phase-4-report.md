@@ -18,7 +18,7 @@ Bible a `CLAUDE.md` jsou přepsané na „jen CSV“ (30. 11. 2026).
 | Navíc: export CSV (Juraj, 30. 11. 2026: „nech jen CSV, PDF a Excel ne“) | hotovo, viz níže |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (134 testů).
+jsou čisté (135 testů).
 
 ### Export CSV
 
@@ -57,6 +57,15 @@ jsou čisté (134 testů).
   Brightness → Auto-Lock → Never“.
 - Soubory stránky jsou zabalené v binárce (`include_bytes!`), logo a ikony se berou přímo
   z `assets/brand/`.
+
+### Review Codexu
+
+- **P1, čerstvost stavu pro nového klienta:** stránka otevřená (nebo obnovená) až po
+  zaseknutí agenta dostala poslední stav a brala ho 300 ms za platný. Oprava: za důkaz,
+  že stav platí, se bere jen heartbeat, ne zpráva se stavem. Stránka i okna na Macu začínají
+  šedé a ožijí až s prvním heartbeatem (do 90 ms). Stejná slabina byla v oknech na Macu
+  (nové okno po `get_state`), opraveno taky. Nový test serveru: stránka otevřená po
+  zastavení heartbeatů dostane stav, ale žádný heartbeat.
 
 ## Lehkost: měření
 

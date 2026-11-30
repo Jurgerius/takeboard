@@ -78,6 +78,26 @@ async fn no_heartbeat_without_alive() {
 }
 
 #[tokio::test]
+async fn page_opened_after_the_agent_stopped_gets_no_heartbeat() {
+    // Codex review, PR #4: the agent stops during REC; a page opened (or reloaded) after
+    // that gets the last state for the take list, but no heartbeat, so it stays dimmed.
+    // The page counts only heartbeats as proof that the state is current (display.js).
+    let s = start().await;
+    s.publish(r#"{"rec":true}"#.into());
+    let mut old = page(&s).await;
+    assert_eq!(next_text(&mut old).await, r#"{"rec":true}"#);
+    for _ in 0..3 {
+        s.alive();
+        assert_eq!(next_text(&mut old).await, ALIVE);
+    }
+    // Heartbeats stop here.
+    let mut late = page(&s).await;
+    assert_eq!(next_text(&mut late).await, r#"{"rec":true}"#);
+    let quiet = tokio::time::timeout(Duration::from_millis(400), late.next()).await;
+    assert!(quiet.is_err(), "no old heartbeat is replayed to a new page");
+}
+
+#[tokio::test]
 async fn messages_from_a_page_are_ignored() {
     let s = start().await;
     s.publish("a".into());

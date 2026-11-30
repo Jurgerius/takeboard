@@ -1,9 +1,11 @@
 // TakeBoard display for iPads and other browsers in the network. Read-only: the page only
 // listens. The app sends the state on every change and "1" as a heartbeat at least every
-// 100 ms; both come only while the agent runs.
+// 100 ms; heartbeats come only while the agent runs.
 //
-// Rule 1: when nothing arrives for 300 ms the display dims with no number, REC or text;
-// after 2 s it says "Connection lost". The last known state is never kept on screen.
+// Rule 1: only a heartbeat proves the state is current. A state message alone does not (a
+// new page gets the last state at once, even when the agent stopped long ago). Without a
+// heartbeat for 300 ms the display dims with no number, REC or text; after 2 s it says
+// "Connection lost". The last known state is never kept on screen.
 
 const STALE_AFTER_MS = 300;
 const TEXT_AFTER_MS = 2000;
@@ -13,7 +15,8 @@ const numberOnly = new URLSearchParams(location.search).get("mode") === "number"
 document.body.classList.toggle("number-only", numberOnly);
 
 let state = null;
-let lastAlive = -Infinity;
+// Unverified from the start: dimmed at once, "Connection lost" only if no heartbeat comes.
+let lastAlive = performance.now() - STALE_AFTER_MS - 1;
 let shown = "";
 
 const el = (id) => document.getElementById(id);
@@ -25,8 +28,9 @@ function set(id, text) {
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onmessage = (e) => {
-    lastAlive = performance.now();
-    if (e.data !== "1") {
+    if (e.data === "1") {
+      lastAlive = performance.now();
+    } else {
       try { state = JSON.parse(e.data); } catch { state = null; }
       renderTakes();
     }

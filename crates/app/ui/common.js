@@ -11,7 +11,9 @@ function invoke(cmd, args) {
 // no number, REC or text, after 2 s they say "Connection lost".
 const STALE_AFTER_MS = 300;
 const TEXT_AFTER_MS = 2000;
-let lastAlive = performance.now();
+// A new or reloaded window starts unverified: `get_state` returns the last state even when
+// the agent stopped, so only a heartbeat makes it current (dimmed at once, no text).
+let lastAlive = performance.now() - STALE_AFTER_MS - 1;
 tauri.event.listen("alive", () => { lastAlive = performance.now(); });
 
 function unverified(state, text) {
