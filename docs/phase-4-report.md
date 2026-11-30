@@ -1,6 +1,6 @@
 # Fáze 4 – report
 
-Stav: **kód hotový**, test na iPadu a Pro Tools zatím jen zčásti (body testu níže).
+Stav: **hotovo**. Test na iPadu a Pro Tools prošel (body 1–6), CPU při REC se neměřilo.
 Bible a `CLAUDE.md` jsou přepsané na „jen CSV“ (30. 11. 2026).
 
 ## Co je hotové
@@ -144,13 +144,13 @@ Nic se neinstalovalo do systému. `cargo bloat` se nepoužil (není nainstalovan
 
 | Bod `phase-4.md` | Výsledek |
 | --- | --- |
-| 1. QR kód → Safari na iPadu | čeká |
-| 2. 3 záběry: REC a číslo zároveň s Macem, seznam | čeká |
-| 3. Wi-Fi na iPadu vypnout a zapnout | čeká |
+| 1. QR kód → Safari na iPadu | ověřeno (Juraj, 30. 11. 2026) |
+| 2. 3 záběry: REC a číslo zároveň s Macem, seznam | ověřeno |
+| 3. Wi-Fi na iPadu vypnout a zapnout | ověřeno |
 | 4. Ukončení appky | ověřeno v prohlížeči na Macu: „Connection lost“, po novém spuštění se stránka sama připojila |
-| 5. Dva prohlížeče, jeden `?mode=number` | ověřeno v prohlížeči na Macu (3 stránky najednou), čeká iPad |
-| 6. iPad 15 minut bez uspání | čeká |
-| 7. CPU a paměť v Monitoru aktivity | čeká (při REC) |
+| 5. Dva prohlížeče, jeden `?mode=number` | ověřeno v prohlížeči na Macu (3 stránky najednou), iPad spolu s Macem v bodech 1–3 |
+| 6. iPad 15 minut bez uspání | ověřeno (v pořádku) |
+| 7. CPU a paměť v Monitoru aktivity | neměřeno při REC (Juraj měl spuštěnou spoustu jiných věcí); hodnoty v klidu jsou výše |
 | Export CSV s Pro Tools | ověřeno (Juraj, 30. 11. 2026): soubor je ve složce session vedle `.ptx` |
 
 ## Otevřené
