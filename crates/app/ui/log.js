@@ -212,7 +212,12 @@ document.getElementById("web-show").addEventListener("click", async () => {
 document.getElementById("export-csv").addEventListener("click", async () => {
   const status = document.getElementById("export-status");
   try {
-    const path = await invoke("export_csv", { utcOffsetMin: -new Date().getTimezoneOffset() });
+    // The time zone at each take's REC start (summer or winter time), in minutes east of UTC.
+    const offsets = {};
+    for (const t of (current && current.takes) || []) {
+      offsets[t.recorded_at] = -new Date(t.recorded_at).getTimezoneOffset();
+    }
+    const path = await invoke("export_csv", { utcOffsetMin: -new Date().getTimezoneOffset(), offsets });
     status.textContent = `Saved ${path.split("/").pop()}`;
     status.title = path;
   } catch (e) {

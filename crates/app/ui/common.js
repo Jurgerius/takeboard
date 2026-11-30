@@ -14,7 +14,27 @@ const TEXT_AFTER_MS = 2000;
 // A new or reloaded window starts unverified: `get_state` returns the last state even when
 // the agent stopped, so only a heartbeat makes it current (dimmed at once, no text).
 let lastAlive = performance.now() - STALE_AFTER_MS - 1;
-tauri.event.listen("alive", () => { lastAlive = performance.now(); });
+
+// A heartbeat carries the agent's tick time (app clock, ms). Its arrival minus that stamp is
+// the transfer time plus the offset between the clocks; the smallest one seen is the
+// baseline. A heartbeat that arrives later than the baseline by more than STALE_AFTER_MS
+// was held up on the way (a stuck window) and proves nothing about the state now.
+// The baseline may creep up by 0.1 ms per second so clocks drifting apart are no problem.
+let base = Infinity;
+let baseAt = 0;
+function heartbeat(stamp) {
+  const now = performance.now();
+  const d = now - stamp;
+  if (base !== Infinity) base += (now - baseAt) * 1e-4;
+  baseAt = now;
+  if (d < base) base = d;
+  const late = d - base;
+  if (late <= STALE_AFTER_MS) lastAlive = Math.max(lastAlive, now - late);
+}
+function resetHeartbeat() {
+  base = Infinity;
+}
+tauri.event.listen("alive", (e) => heartbeat(e.payload));
 
 function unverified(state, text) {
   return {

@@ -73,8 +73,9 @@ pub enum AgentEvent {
     /// A take file was removed from Audio Files (e.g. Undo after recording).
     FileRemoved(String),
     /// Sent on every display tick: the agent is alive and its display is current. A
-    /// receiver that stops getting it must treat the display as unverified (rule 1).
-    Heartbeat,
+    /// receiver that stops getting it must treat the display as unverified (rule 1). It
+    /// carries the tick time: one that arrives late (receiver stuck) proves nothing.
+    Heartbeat(std::time::Instant),
 }
 
 enum Msg {
@@ -358,7 +359,7 @@ pub async fn run<H: Host>(
                     let _ = events.send(AgentEvent::Display(d.clone()));
                     last_display = Some(d);
                 }
-                let _ = events.send(AgentEvent::Heartbeat);
+                let _ = events.send(AgentEvent::Heartbeat(std::time::Instant::now()));
             }
         }
     }

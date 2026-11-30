@@ -4,8 +4,9 @@
 //! Pro Tools; the router has GET routes only and messages from clients are dropped.
 //!
 //! The app publishes the display state as JSON on every change and calls [`Server::alive`]
-//! while its agent runs. Clients get the state and a `1` heartbeat; when the heartbeat stops
-//! the page dims after 300 ms (rule 1). Every client keeps only the newest state, so a slow
+//! while its agent runs. Clients get the state and a heartbeat: the agent's tick time in ms
+//! (app clock) as text. When heartbeats stop or come late the page dims after 300 ms
+//! (rule 1). Every client keeps only the newest state, so a slow
 //! client never holds up the others or the app.
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -27,8 +28,6 @@ pub const DEFAULT_PORT: u16 = 8710;
 pub const PORT_TRIES: u16 = 10;
 /// A client that does not take a message within this time is dropped.
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
-/// The heartbeat message.
-pub const ALIVE: &str = "1";
 
 #[derive(Clone)]
 struct Channels {
@@ -83,9 +82,10 @@ impl Server {
         });
     }
 
-    /// The agent is running: clients get a heartbeat. Call it at least every 100 ms.
-    pub fn alive(&self) {
-        self.alive.send_modify(|n| *n = n.wrapping_add(1));
+    /// The agent is running: clients get a heartbeat with `stamp`, the agent's tick time in
+    /// ms (rising). Call it at least every 100 ms.
+    pub fn alive(&self, stamp: u64) {
+        self.alive.send_replace(stamp);
     }
 }
 
@@ -163,8 +163,8 @@ async fn client(socket: WebSocket, mut ch: Channels) {
                 },
                 r = ch.alive.changed() => match r {
                     Ok(()) => {
-                        ch.alive.borrow_and_update();
-                        Message::Text(ALIVE.into())
+                        let stamp = *ch.alive.borrow_and_update();
+                        Message::Text(stamp.to_string().into())
                     }
                     Err(_) => return,
                 },

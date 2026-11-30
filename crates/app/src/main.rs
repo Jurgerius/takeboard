@@ -371,17 +371,41 @@ fn publish(app: &tauri::AppHandle, s: &AppState) {
 /// Heartbeats go on at most every [`ALIVE_EVERY`]: often enough for the 300 ms limit,
 /// half the work of the agent's 50 ms tick.
 const ALIVE_EVERY: Duration = Duration::from_millis(90);
+/// A heartbeat older than this when the app handles it (app was stuck) is dropped: it
+/// proves nothing about the display now (rule 1, same limit as the windows).
+const ALIVE_LATE: Duration = Duration::from_millis(300);
 
-fn on_heartbeat(app: &tauri::AppHandle, s: &mut AppState) {
-    let now = Instant::now();
-    if s.last_alive.is_some_and(|t| now - t < ALIVE_EVERY) {
+/// Heartbeat stamp for the windows and the web display: ms of the agent's tick since the
+/// app started. The receivers compare it with their own clock, so a heartbeat held up on
+/// the way (network, a stuck webview) does not make an old state look current.
+fn stamp(at: Instant) -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    u64::try_from(at.saturating_duration_since(start).as_millis()).unwrap_or(u64::MAX)
+}
+
+fn on_heartbeat(app: &tauri::AppHandle, s: &mut AppState, at: Instant, now: Instant) {
+    let Some(ms) = heartbeat_due(s, at, now) else {
         return;
+    };
+    let _ = app.emit("alive", ms);
+    if let Some(web) = &s.web {
+        web.alive(ms);
+    }
+}
+
+/// The stamp to pass on, or `None` when the heartbeat is late or one went out recently.
+fn heartbeat_due(s: &mut AppState, at: Instant, now: Instant) -> Option<u64> {
+    if now.saturating_duration_since(at) > ALIVE_LATE {
+        return None;
+    }
+    if s.last_alive
+        .is_some_and(|t| now.saturating_duration_since(t) < ALIVE_EVERY)
+    {
+        return None;
     }
     s.last_alive = Some(now);
-    let _ = app.emit("alive", ());
-    if let Some(web) = &s.web {
-        web.alive();
-    }
+    Some(stamp(at))
 }
 
 // ---- agent events -------------------------------------------------------------------
@@ -633,8 +657,8 @@ fn on_agent_event(app: &tauri::AppHandle, shared: &Shared, ev: AgentEvent) {
     let mut s = shared.lock().expect("state lock");
     match ev {
         // The windows dim when these stop (agent or event delivery stuck, rule 1).
-        AgentEvent::Heartbeat => {
-            on_heartbeat(app, &mut s);
+        AgentEvent::Heartbeat(at) => {
+            on_heartbeat(app, &mut s, at, Instant::now());
             return;
         }
         AgentEvent::Display(d) => on_display(&mut s, d),
@@ -848,9 +872,15 @@ fn web_display(shared: tauri::State<'_, Shared>) -> Result<WebDisplayView, Strin
 
 /// Shows the take window again after it was closed.
 /// Writes the log as CSV next to it (`<session>/TakeBoard/`), shows the file in Finder and
-/// returns its path. `utc_offset_min`: the local time zone from the window (minutes east).
+/// returns its path. The window knows the local time zone: `utc_offset_min` is the one now
+/// (minutes east of UTC), `offsets` the one at each take's REC start (`recorded_at`), so
+/// summer and winter time stay right. A take the window has not seen yet gets today's.
 #[tauri::command]
-fn export_csv(shared: tauri::State<'_, Shared>, utc_offset_min: i32) -> Result<String, String> {
+fn export_csv(
+    shared: tauri::State<'_, Shared>,
+    utc_offset_min: i32,
+    offsets: std::collections::HashMap<i64, i32>,
+) -> Result<String, String> {
     let s = shared.lock().map_err(|e| e.to_string())?;
     let log = s
         .log
@@ -869,8 +899,13 @@ fn export_csv(shared: tauri::State<'_, Shared>, utc_offset_min: i32) -> Result<S
         utc_offset_min,
     );
     let path = dir.join(name);
-    std::fs::write(&path, export::csv(&takes, utc_offset_min))
-        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+    std::fs::write(
+        &path,
+        export::csv(&takes, &|ms| {
+            offsets.get(&ms).copied().unwrap_or(utc_offset_min)
+        }),
+    )
+    .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
     reveal(&path);
     Ok(path.display().to_string())
 }
@@ -1099,6 +1134,27 @@ mod tests {
             assert!(take.get(key).is_some(), "{key}");
         }
         assert!(take.get("tc_start").is_none() && take.get("tc_end").is_none());
+    }
+
+    #[test]
+    fn late_heartbeat_is_dropped_and_others_carry_their_tick_time() {
+        // Codex review, PR #4: a heartbeat held up (app stuck) must not revive old state.
+        let mut s = state();
+        let t0 = Instant::now();
+        let fresh = heartbeat_due(&mut s, t0, t0 + Duration::from_millis(10));
+        assert_eq!(fresh, Some(stamp(t0)));
+        // Within 90 ms of the last one: not passed on (less work for the windows).
+        let soon = t0 + Duration::from_millis(50);
+        assert_eq!(heartbeat_due(&mut s, soon, soon), None);
+        // Ticked 400 ms before the app got to it: proves nothing now.
+        let late = t0 + Duration::from_millis(500);
+        assert_eq!(
+            heartbeat_due(&mut s, t0 + Duration::from_millis(100), late),
+            None
+        );
+        // The next fresh one goes out with its own, later stamp.
+        let next = heartbeat_due(&mut s, late, late).expect("fresh");
+        assert!(next >= fresh.unwrap() + 400);
     }
 
     fn rec_display(since: i64) -> Display {

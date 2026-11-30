@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use server::{ALIVE, Server};
+use server::Server;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -36,11 +36,16 @@ async fn next_text(p: &mut Page) -> String {
     }
 }
 
+/// Heartbeats are the agent's tick time in ms; states are JSON.
+fn is_heartbeat(t: &str) -> bool {
+    t.parse::<u64>().is_ok()
+}
+
 /// Next state message, skipping heartbeats.
 async fn next_state(p: &mut Page) -> String {
     loop {
         let t = next_text(p).await;
-        if t != ALIVE {
+        if !is_heartbeat(&t) {
             return t;
         }
     }
@@ -60,8 +65,12 @@ async fn page_gets_changes_and_heartbeats() {
     s.publish("a".into());
     let mut p = page(&s).await;
     assert_eq!(next_text(&mut p).await, "a");
-    s.alive();
-    assert_eq!(next_text(&mut p).await, ALIVE);
+    s.alive(1234);
+    assert_eq!(
+        next_text(&mut p).await,
+        "1234",
+        "the heartbeat carries the agent's tick time"
+    );
     s.publish("b".into());
     assert_eq!(next_text(&mut p).await, "b");
 }
@@ -86,9 +95,9 @@ async fn page_opened_after_the_agent_stopped_gets_no_heartbeat() {
     s.publish(r#"{"rec":true}"#.into());
     let mut old = page(&s).await;
     assert_eq!(next_text(&mut old).await, r#"{"rec":true}"#);
-    for _ in 0..3 {
-        s.alive();
-        assert_eq!(next_text(&mut old).await, ALIVE);
+    for ms in [100, 190, 280] {
+        s.alive(ms);
+        assert_eq!(next_text(&mut old).await, ms.to_string());
     }
     // Heartbeats stop here.
     let mut late = page(&s).await;
@@ -107,8 +116,8 @@ async fn messages_from_a_page_are_ignored() {
         .await
         .unwrap();
     p.send(Message::Binary(vec![1, 2, 3].into())).await.unwrap();
-    s.alive();
-    assert_eq!(next_text(&mut p).await, ALIVE);
+    s.alive(5);
+    assert_eq!(next_text(&mut p).await, "5");
     s.publish("b".into());
     assert_eq!(next_text(&mut p).await, "b");
 }
@@ -124,7 +133,7 @@ async fn a_slow_page_does_not_hold_up_the_others() {
     let big = "x".repeat(256 * 1024);
     for i in 0..100 {
         s.publish(format!("{i}{big}"));
-        s.alive();
+        s.alive(i);
         tokio::task::yield_now().await;
     }
     s.publish("last".into());

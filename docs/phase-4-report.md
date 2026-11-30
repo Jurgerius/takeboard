@@ -18,7 +18,7 @@ Bible a `CLAUDE.md` jsou přepsané na „jen CSV“ (30. 11. 2026).
 | Navíc: export CSV (Juraj, 30. 11. 2026: „nech jen CSV, PDF a Excel ne“) | hotovo, viz níže |
 
 `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` a `cargo test --workspace`
-jsou čisté (135 testů).
+jsou čisté (137 testů).
 
 ### Export CSV
 
@@ -66,6 +66,18 @@ jsou čisté (135 testů).
   šedé a ožijí až s prvním heartbeatem (do 90 ms). Stejná slabina byla v oknech na Macu
   (nové okno po `get_state`), opraveno taky. Nový test serveru: stránka otevřená po
   zastavení heartbeatů dostane stav, ale žádný heartbeat.
+- **P1, zpožděný heartbeat:** heartbeat, který uvízl ve frontě sítě, po obnovení sítě
+  rozsvítil starý stav. Oprava: heartbeat nese čas ticku agenta (ms od startu appky).
+  Stránka i okna porovnají jeho příchod se svými hodinami; nejmenší rozdíl je základ
+  (přenos a posun hodin), heartbeat o víc než 300 ms pozdější než základ se nebere. Základ
+  smí růst o 0,1 ms za sekundu, aby nevadilo, že hodiny iPadu a Macu jdou trochu jinak.
+  Appka navíc zahodí heartbeat, který k ní dorazil o víc než 300 ms později (appka se
+  zasekla). Testy: appka (pozdní heartbeat se nepošle dál), server (heartbeat nese čas).
+  Logika na stránce je bez Node netestovatelná; ručně ověřeno v prohlížeči: zpožděný
+  heartbeat (o 1 s) displej nerozsvítí, včasný ano.
+- **P2, letní čas v CSV:** export bral jedno časové pásmo pro všechny záběry, takže letní
+  záběr exportovaný v zimě měl čas o hodinu jinak. Oprava: okno pošle pásmo platné
+  v okamžiku každého záběru, test s letním a zimním záběrem.
 
 ## Lehkost: měření
 

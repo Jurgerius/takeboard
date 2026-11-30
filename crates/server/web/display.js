@@ -1,6 +1,6 @@
 // TakeBoard display for iPads and other browsers in the network. Read-only: the page only
-// listens. The app sends the state on every change and "1" as a heartbeat at least every
-// 100 ms; heartbeats come only while the agent runs.
+// listens. The app sends the state (JSON) on every change and a heartbeat (the agent's tick
+// time in ms) at least every 100 ms; heartbeats come only while the agent runs.
 //
 // Rule 1: only a heartbeat proves the state is current. A state message alone does not (a
 // new page gets the last state at once, even when the agent stopped long ago). Without a
@@ -17,6 +17,26 @@ document.body.classList.toggle("number-only", numberOnly);
 let state = null;
 // Unverified from the start: dimmed at once, "Connection lost" only if no heartbeat comes.
 let lastAlive = performance.now() - STALE_AFTER_MS - 1;
+
+// A heartbeat carries the agent's tick time (app clock, ms). Its arrival minus that stamp is
+// the transfer time plus the offset between the clocks; the smallest one seen is the
+// baseline. A heartbeat that arrives later than the baseline by more than STALE_AFTER_MS
+// was held up on the way (network, a stuck window) and proves nothing about the state now.
+// The baseline may creep up by 0.1 ms per second so clocks drifting apart are no problem.
+let base = Infinity;
+let baseAt = 0;
+function heartbeat(stamp) {
+  const now = performance.now();
+  const d = now - stamp;
+  if (base !== Infinity) base += (now - baseAt) * 1e-4;
+  baseAt = now;
+  if (d < base) base = d;
+  const late = d - base;
+  if (late <= STALE_AFTER_MS) lastAlive = Math.max(lastAlive, now - late);
+}
+function resetHeartbeat() {
+  base = Infinity;
+}
 let shown = "";
 
 const el = (id) => document.getElementById(id);
@@ -27,9 +47,11 @@ function set(id, text) {
 
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
+  // A new connection may be a restarted app with a new clock.
+  ws.onopen = resetHeartbeat;
   ws.onmessage = (e) => {
-    if (e.data === "1") {
-      lastAlive = performance.now();
+    if (/^\d+$/.test(e.data)) {
+      heartbeat(Number(e.data));
     } else {
       try { state = JSON.parse(e.data); } catch { state = null; }
       renderTakes();
