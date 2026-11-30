@@ -30,5 +30,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 watcher.workspace = true
 
+[features]
+# Production build (embedded UI over the tauri:// protocol, no dev mode). The DMG script
+# turns it on; `cargo run` stays a dev build.
+custom-protocol = ["tauri/custom-protocol"]
+
 [lints]
 workspace = true
