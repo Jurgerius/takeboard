@@ -151,6 +151,7 @@ Nic se neinstalovalo do systému. `cargo bloat` se nepoužil (není nainstalovan
 | 5. Dva prohlížeče, jeden `?mode=number` | ověřeno v prohlížeči na Macu (3 stránky najednou), čeká iPad |
 | 6. iPad 15 minut bez uspání | čeká |
 | 7. CPU a paměť v Monitoru aktivity | čeká (při REC) |
+| Export CSV s Pro Tools | ověřeno (Juraj, 30. 11. 2026): soubor je ve složce session vedle `.ptx` |
 
 ## Otevřené
 
