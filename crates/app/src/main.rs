@@ -943,12 +943,41 @@ fn show_take_window(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
+/// Log file, so that a problem on a studio Mac can be seen without a terminal:
+/// `~/Library/Logs/TakeBoard/takeboard.log` (started afresh when over 5 MB).
+fn open_log_file() -> Option<std::fs::File> {
+    let dir = PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/TakeBoard");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("takeboard.log");
+    let too_big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(!too_big)
+        .write(true)
+        .truncate(too_big)
+        .open(path)
+        .ok()
+}
+
+fn init_logging() {
+    use tracing_subscriber::fmt::writer::MakeWriterExt as _;
+    // Connection problems are warnings; connect and session changes are info (a few lines).
+    let filter = std::env::var("TAKEBOARD_LOG")
+        .unwrap_or_else(|_| "warn,agent=info,ptsl=info,takeboard=info".into());
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_ansi(false);
+    match open_log_file() {
+        Some(file) => builder
+            .with_writer(std::io::stderr.and(Mutex::new(file)))
+            .init(),
+        None => builder.init(),
+    }
+    tracing::info!("TakeBoard {} started", env!("CARGO_PKG_VERSION"));
+}
+
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(
-            std::env::var("TAKEBOARD_LOG").unwrap_or_else(|_| "warn".into()),
-        ))
-        .init();
+    init_logging();
 
     let (controls, control_rx) = mpsc::unbounded_channel();
     tauri::Builder::default()

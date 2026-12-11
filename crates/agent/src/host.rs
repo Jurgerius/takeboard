@@ -102,7 +102,9 @@ impl PtslHost {
         {
             let mut last = self.inner.last_attempt.lock().await;
             if last.is_some_and(|t| t.elapsed() < RECONNECT_EVERY) {
-                return Err("Pro Tools not connected".into());
+                // The reason of the last attempt, so that callers see (and log) one stable text.
+                let reason = self.inner.connect_error.lock().await.clone();
+                return Err(reason.unwrap_or_else(|| "Pro Tools not connected".into()));
             }
             *last = Some(Instant::now());
         }

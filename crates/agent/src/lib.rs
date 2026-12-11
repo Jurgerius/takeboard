@@ -117,6 +117,26 @@ fn header_of(path: &Path) -> Option<FileHeader> {
     })
 }
 
+/// A recurring problem (polled many times a second), logged once and again only when its
+/// text changes, so that the log shows why the display is dimmed without flooding it.
+#[derive(Default)]
+struct Issue(Option<String>);
+
+impl Issue {
+    fn report(&mut self, what: &str, msg: String) {
+        if self.0.as_deref() != Some(msg.as_str()) {
+            tracing::warn!("{what}: {msg}");
+            self.0 = Some(msg);
+        }
+    }
+
+    fn clear(&mut self, what: &str) {
+        if self.0.take().is_some() {
+            tracing::info!("{what}: OK again");
+        }
+    }
+}
+
 fn spawn_transport<H: Host>(host: H, interval: Duration, tx: mpsc::UnboundedSender<Msg>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
@@ -161,11 +181,17 @@ fn spawn_cursor<H: Host>(
 
 fn spawn_slow<H: Host>(host: H, tx: mpsc::UnboundedSender<Msg>) {
     tokio::spawn(async move {
+        let mut session_issue = Issue::default();
+        let mut tracks_issue = Issue::default();
         let mut ticker = tokio::time::interval(SLOW_POLL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
             let session = host.session().await;
+            match &session {
+                Ok(_) => session_issue.clear("GetSessionPath"),
+                Err(e) => session_issue.report("GetSessionPath", e.clone()),
+            }
             let open = matches!(session, Ok(Some(_)));
             if tx.send(Msg::Session(session)).is_err() {
                 break;
@@ -173,8 +199,12 @@ fn spawn_slow<H: Host>(host: H, tx: mpsc::UnboundedSender<Msg>) {
             if !open {
                 continue;
             }
-            if let Ok(t) = host.tracks().await {
-                let _ = tx.send(Msg::Tracks(t));
+            match host.tracks().await {
+                Ok(t) => {
+                    tracks_issue.clear("GetTrackList");
+                    let _ = tx.send(Msg::Tracks(t));
+                }
+                Err(e) => tracks_issue.report("GetTrackList", e),
             }
             if let Ok(q) = host.quick_punch().await {
                 let _ = tx.send(Msg::QuickPunch(q));
@@ -209,6 +239,7 @@ pub async fn run<H: Host>(
     let mut prev_rec = RecState::Unknown;
     let mut last_ok: Option<Ms> = None;
     let mut playing = false;
+    let mut transport_issue = Issue::default();
     // `None` until the first answer: "no session" must be reported too, not only changes.
     let mut session: Option<Option<SessionInfo>> = None;
     let mut audio_dir: Option<PathBuf> = None;
@@ -236,6 +267,14 @@ pub async fn run<H: Host>(
                         prev_rec = RecState::Unknown;
                     }
                     last_ok = Some(at);
+                    if state.rec_state() == RecState::Unknown {
+                        transport_issue.report(
+                            "GetTransportState",
+                            format!("unknown transport state {}", state.current_setting),
+                        );
+                    } else {
+                        transport_issue.clear("GetTransportState");
+                    }
                     let rec = state.rec_state_after(prev_rec);
                     prev_rec = rec;
                     let rec = match rec {
@@ -258,11 +297,20 @@ pub async fn run<H: Host>(
                     // answer starts from an unknown state (IsStopping keeps nothing).
                     prev_rec = RecState::Unknown;
                     core.transport_error(at);
-                    tracing::debug!("GetTransportState: {e}");
+                    transport_issue.report("GetTransportState", e);
                 }
                 Msg::Session(Ok(s)) if session.as_ref() != Some(&s) => {
                     fw = None;
                     audio_dir = None;
+                    match &s {
+                        Some(info) => tracing::info!(
+                            "session {} ({} fps), Audio Files: {}",
+                            info.path.display(),
+                            info.tc_rate.fps,
+                            info.audio_dir().display()
+                        ),
+                        None => tracing::info!("no session open"),
+                    }
                     match &s {
                         Some(info) => {
                             // A new session starts with the forced or automatic reference;

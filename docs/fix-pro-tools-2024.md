@@ -31,6 +31,16 @@ v appce (výchozí úroveň `warn`) nebyl vidět důvod.
   Pro Tools 2024.10 (jen rok ve verzi, staré názvy enumů, prázdné tělo `HostReadyCheck`),
   se streamingem i bez něj.
 
+- `agent`: opakující se problémy (chyba nebo neznámá hodnota `GetTransportState`, chyba
+  `GetSessionPath` a `GetTrackList`) se logují jako `warn`, jednou a znovu až při změně.
+  Displej totiž ukáže „Pro Tools not connected“ při jakémkoli 2s výpadku platného stavu
+  transportu, i když je připojení v pořádku. Bez logu to od sebe nejde rozlišit.
+  Otevření a zavření session se loguje (`info`) i s cestou k Audio Files.
+- `app`: log se zapisuje i do `~/Library/Logs/TakeBoard/takeboard.log` (při velikosti nad 5 MB
+  začne znovu). Výchozí úroveň je `warn`, pro `agent`, `ptsl` a appku `info`.
+- CI: workflow `dmg` (GitHub Actions, macOS) spustí testy a postaví obě DMG. `PTSL.proto`
+  bere ze secretů `PTSL_PROTO_B64` (+ `PTSL_PROTO_B64_2`), bzip2 + base64.
+
 Nové závislosti žádné.
 
 ## Ověřeno
@@ -45,6 +55,7 @@ scripts/build-dmg.sh
 
 ## Otevřené
 
-- Ověřit na Pro Tools 2024.10.1 (Intel): připojení, session, REC, číslo záběru.
-  Spustit z Terminálu s `TAKEBOARD_LOG=info`. Řádek `connected to Pro Tools` ukáže verzi
-  hosta, verzi v hlavičce a RPC. Při chybě řádek `cannot connect to Pro Tools: …` ukáže důvod.
+- První DMG s opravou připojení na Pro Tools 2024.10.1 (Intel) pořád ukazuje
+  „Pro Tools not connected“. Příčina zatím neznámá, další DMG přidává logování do souboru.
+- Ověřit na Pro Tools 2024.10.1 (Intel): připojení, session, REC, číslo záběru, podle
+  `~/Library/Logs/TakeBoard/takeboard.log`.
