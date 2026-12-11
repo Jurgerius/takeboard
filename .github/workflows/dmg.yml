@@ -63,3 +63,5 @@ jobs:
           name: TakeBoard-dmg
           path: target/dmg/*.dmg
           if-no-files-found: error
+          # Short-lived: the repository may be public, the DMG is only for testing.
+          retention-days: 3
