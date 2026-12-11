@@ -144,6 +144,7 @@ async fn cmd_version(config: &ClientConfig) -> Result<()> {
     let c = client.capabilities();
     println!("PTSL host version:     {}", client.host_version());
     println!("client header version: {}", client.header_version());
+    println!("RPC:                   {:?}", client.rpc_mode());
     println!("connect + register:    {:?}", t.elapsed());
     println!("supported (>= 2023.03): {}", yes_no(c.is_supported()));
     println!();
@@ -276,7 +277,7 @@ async fn cmd_watch(config: &ClientConfig, interval: Duration) -> Result<()> {
     let clock = Clock::start();
     println!(
         "polling GetTransportState every {interval:?} ({:?} RPC), Ctrl+C to stop",
-        config.rpc_mode
+        client.rpc_mode()
     );
 
     let mut ticker = tokio::time::interval(interval);

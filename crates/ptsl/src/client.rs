@@ -109,20 +109,27 @@ impl Client {
             capabilities: HostCapabilities::from_version(Version::default()),
         };
 
-        if !client.host_ready().await? {
-            return Err(Error::HostNotReady);
-        }
-
-        match client.register().await {
-            Err(e) if e.is_version_mismatch() && client.header_version != MIN_SUPPORTED_HOST => {
-                warn!(
-                    "host rejected client version {}, retrying with {}",
-                    client.header_version, MIN_SUPPORTED_HOST
-                );
-                client.header_version = MIN_SUPPORTED_HOST;
-                client.register().await?;
+        // Older hosts may refuse this client's header version (on any command, HostReadyCheck
+        // included) or may not offer the streaming RPC. Each fallback changes the state its
+        // own condition checks, so it is taken at most once and the loop ends.
+        loop {
+            match client.handshake().await {
+                Ok(()) => break,
+                Err(e)
+                    if e.is_version_mismatch() && client.header_version != MIN_SUPPORTED_HOST =>
+                {
+                    warn!(
+                        "host rejected client version {}, retrying with {}",
+                        client.header_version, MIN_SUPPORTED_HOST
+                    );
+                    client.header_version = MIN_SUPPORTED_HOST;
+                }
+                Err(e) if e.is_unimplemented() && client.config.rpc_mode == RpcMode::Streaming => {
+                    warn!("host has no streaming RPC ({e}), retrying with unary RPC");
+                    client.config.rpc_mode = RpcMode::Unary;
+                }
+                Err(e) => return Err(e),
             }
-            other => other?,
         }
 
         let v: types::PtslVersion = client.send_typed(Command::GET_PTSL_VERSION, "").await?;
@@ -131,19 +138,41 @@ impl Client {
         if !client.capabilities.is_supported() {
             return Err(Error::UnsupportedHost(client.host_version));
         }
-        debug!(host = %client.host_version, "PTSL connected");
+        debug!(
+            host = %client.host_version,
+            header = %client.header_version,
+            rpc = ?client.config.rpc_mode,
+            "PTSL connected"
+        );
         Ok(client)
     }
 
-    /// `HostReadyCheck`. Old hosts answer with an empty body: then a completed status
-    /// means ready (same as the C++ SDK client).
-    pub async fn host_ready(&self) -> Result<bool> {
-        match self.send(Command::HOST_READY_CHECK, "").await {
-            Ok(r) if r.body_json.trim().is_empty() => Ok(true),
-            Ok(r) => Ok(parse::<types::HostReadyCheck>(r.command, &r.body_json)?.is_host_ready),
-            Err(Error::Command { .. }) => Ok(false),
-            Err(e) => Err(e),
+    /// `HostReadyCheck`, then `RegisterConnection`.
+    ///
+    /// A host that answers "not ready" stops here. A host whose `HostReadyCheck` fails with
+    /// a command error other than a version mismatch (it may not know or not answer it
+    /// before registration) still gets `RegisterConnection`, which then decides.
+    async fn handshake(&mut self) -> Result<()> {
+        match self.host_ready().await {
+            Ok(true) => {}
+            Ok(false) => return Err(Error::HostNotReady),
+            Err(e @ Error::Command { .. }) if !e.is_version_mismatch() => {
+                debug!("HostReadyCheck: {e}; trying RegisterConnection anyway");
+            }
+            Err(e) => return Err(e),
         }
+        self.register().await
+    }
+
+    /// `HostReadyCheck`. Old hosts answer with an empty body: then a completed status
+    /// means ready (same as the C++ SDK client). A failed command is returned as an error,
+    /// not as "not ready", so that its reason (e.g. a version mismatch) is not lost.
+    pub async fn host_ready(&self) -> Result<bool> {
+        let r = self.send(Command::HOST_READY_CHECK, "").await?;
+        if r.body_json.trim().is_empty() {
+            return Ok(true);
+        }
+        Ok(parse::<types::HostReadyCheck>(r.command, &r.body_json)?.is_host_ready)
     }
 
     async fn register(&mut self) -> Result<()> {
@@ -174,6 +203,11 @@ impl Client {
     /// Client API version actually used in headers (after a possible fallback).
     pub fn header_version(&self) -> Version {
         self.header_version
+    }
+
+    /// RPC actually used for commands (after a possible fallback to unary).
+    pub fn rpc_mode(&self) -> RpcMode {
+        self.config.rpc_mode
     }
 
     pub fn config(&self) -> &ClientConfig {

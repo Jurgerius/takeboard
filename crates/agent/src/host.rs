@@ -75,6 +75,8 @@ struct Inner {
     client: Mutex<Option<Client>>,
     last_attempt: Mutex<Option<Instant>>,
     errors: AtomicU32,
+    /// Last connect error, logged once until it changes or a connect succeeds.
+    connect_error: Mutex<Option<String>>,
     /// Last session path seen, with its TC rate (asked only when the session changes).
     session: Mutex<Option<SessionInfo>>,
 }
@@ -87,6 +89,7 @@ impl PtslHost {
                 client: Mutex::new(None),
                 last_attempt: Mutex::new(None),
                 errors: AtomicU32::new(0),
+                connect_error: Mutex::new(None),
                 session: Mutex::new(None),
             }),
         }
@@ -103,10 +106,26 @@ impl PtslHost {
             }
             *last = Some(Instant::now());
         }
-        let c = Client::connect(self.inner.config.clone())
-            .await
-            .map_err(|e| e.to_string())?;
-        tracing::info!(host = %c.host_version(), "connected to Pro Tools");
+        let c = match Client::connect(self.inner.config.clone()).await {
+            Ok(c) => c,
+            Err(e) => {
+                // Retried every second: log the reason once, again only when it changes.
+                let e = e.to_string();
+                let mut last = self.inner.connect_error.lock().await;
+                if last.as_deref() != Some(e.as_str()) {
+                    tracing::warn!("cannot connect to Pro Tools: {e}");
+                    *last = Some(e.clone());
+                }
+                return Err(e);
+            }
+        };
+        *self.inner.connect_error.lock().await = None;
+        tracing::info!(
+            host = %c.host_version(),
+            header = %c.header_version(),
+            rpc = ?c.rpc_mode(),
+            "connected to Pro Tools"
+        );
         self.inner.errors.store(0, Ordering::Relaxed);
         *self.inner.client.lock().await = Some(c.clone());
         Ok(c)

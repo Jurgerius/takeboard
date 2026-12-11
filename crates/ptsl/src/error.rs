@@ -61,6 +61,11 @@ impl Error {
         }
     }
 
+    /// `true` when the host does not offer the gRPC method (`Unimplemented`).
+    pub fn is_unimplemented(&self) -> bool {
+        matches!(self, Self::Grpc(s) if s.code() == tonic::Code::Unimplemented)
+    }
+
     /// `true` when Pro Tools has no session open (`PT_NoOpenedSession`, seen on 2025.06 for
     /// `GetSessionPath` and `GetSessionName`).
     pub fn is_no_open_session(&self) -> bool {
@@ -167,6 +172,13 @@ mod tests {
             assert!(e.is_no_open_session(), "{t}");
             assert!(!e.is_version_mismatch());
         }
+    }
+
+    #[test]
+    fn unimplemented_is_only_the_grpc_code() {
+        assert!(Error::Grpc(tonic::Status::unimplemented("x")).is_unimplemented());
+        assert!(!Error::Grpc(tonic::Status::unavailable("x")).is_unimplemented());
+        assert!(!Error::HostNotReady.is_unimplemented());
     }
 
     #[test]
