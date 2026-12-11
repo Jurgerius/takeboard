@@ -1,0 +1,56 @@
+# Tests and builds the installer DMGs on a macOS runner.
+#
+# Needs the repository secret PTSL_PROTO_B64: PTSL.proto from the Avid Pro Tools Scripting SDK,
+# base64 encoded (`base64 -i proto/PTSL.proto | pbcopy` on a Mac). The file is confidential:
+# it exists only inside the runner for the build and is never committed or uploaded.
+name: dmg
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/eloquent-volta-tbv12j]
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PTSL.proto from secret
+        env:
+          PTSL_PROTO_B64: ${{ secrets.PTSL_PROTO_B64 }}
+        run: |
+          if [ -z "$PTSL_PROTO_B64" ]; then
+            echo "::error::Repository secret PTSL_PROTO_B64 is missing (base64 of PTSL.proto)."
+            exit 1
+          fi
+          printf '%s' "$PTSL_PROTO_B64" | base64 --decode > proto/PTSL.proto
+          test -s proto/PTSL.proto
+
+      - name: Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: dmg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Build DMGs
+        run: scripts/build-dmg.sh
+
+      - name: Remove PTSL.proto
+        if: always()
+        run: rm -f proto/PTSL.proto
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TakeBoard-dmg
+          path: target/dmg/*.dmg
+          if-no-files-found: error
