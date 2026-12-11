@@ -1,9 +1,9 @@
 # Tests and builds the installer DMGs on a macOS runner.
 #
 # Needs the repository secret PTSL_PROTO_B64: PTSL.proto from the Avid Pro Tools Scripting SDK,
-# compressed and base64 encoded, because a secret holds at most 48 KB:
-#   bzip2 -9c PTSL.proto | base64 | pbcopy
-# (plain base64 and gzip also work). The file is confidential: it exists only inside the
+# compressed and base64 encoded (`bzip2 -9c PTSL.proto | base64`; plain base64 and gzip also
+# work). A secret holds at most 48 KB, so a longer text is split: its first part goes into
+# PTSL_PROTO_B64, the rest into PTSL_PROTO_B64_2. The file is confidential: it exists only inside the
 # runner for the build and is never committed or uploaded.
 name: dmg
 
@@ -22,12 +22,13 @@ jobs:
       - name: PTSL.proto from secret
         env:
           PTSL_PROTO_B64: ${{ secrets.PTSL_PROTO_B64 }}
+          PTSL_PROTO_B64_2: ${{ secrets.PTSL_PROTO_B64_2 }}
         run: |
           if [ -z "$PTSL_PROTO_B64" ]; then
             echo "::error::Repository secret PTSL_PROTO_B64 is missing (base64 of PTSL.proto)."
             exit 1
           fi
-          printf '%s' "$PTSL_PROTO_B64" | tr -d ' \n\r' | base64 --decode > "$RUNNER_TEMP/ptsl.in"
+          printf '%s%s' "$PTSL_PROTO_B64" "$PTSL_PROTO_B64_2" | tr -d ' \n\r' | base64 --decode > "$RUNNER_TEMP/ptsl.in"
           case "$(head -c 3 "$RUNNER_TEMP/ptsl.in" | od -An -tx1 | tr -d " \n")" in
             425a68) bzip2 -dc "$RUNNER_TEMP/ptsl.in" > proto/PTSL.proto ;;
             1f8b*) gzip -dc "$RUNNER_TEMP/ptsl.in" > proto/PTSL.proto ;;
